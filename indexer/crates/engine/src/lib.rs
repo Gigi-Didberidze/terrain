@@ -93,7 +93,7 @@ pub struct Engine {
     /// Last known content state of every file, indexed by slot; mirrored in the store.
     meta: Vec<FileMeta>,
     layout: Mutex<Option<Layout>>,
-    store: Option<Mutex<Store>>,
+    store: Option<Arc<Mutex<Store>>>,
     pub phase: Phase,
     pub timings: Timings,
     /// Set once any tile has been served (lets the warm start prioritise the first view).
@@ -180,7 +180,7 @@ impl Engine {
             search: SearchIndex::default(),
             meta: Vec::new(),
             layout: Mutex::new(None),
-            store: store.map(Mutex::new),
+            store: store.map(|s| Arc::new(Mutex::new(s))),
             phase: Phase::Idle,
             timings: Timings::default(),
             tiles_served: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -391,6 +391,72 @@ impl Engine {
             NodeKind::File => Some(slot),
             _ => Some(n.file),
         }
+    }
+
+    /// Files and symbols matching `query`, best first (names come from the graph).
+    pub fn find(&self, query: &str, limit: usize) -> Vec<search::Hit> {
+        let g = &self.graph;
+        self.search
+            .search(query, limit, &|slot| g.node(slot).name.as_ref(), |_| 0.0)
+    }
+
+    /// Approximate heap use of everything the engine keeps, largest first (see
+    /// terrain_core::heap). Used by `terrain-indexer index <root> --memory`.
+    pub fn memory_report(&self) -> Vec<terrain_core::heap::Part> {
+        use terrain_core::heap::{map, part, vec};
+        let csr =
+            |c: &terrain_core::metrics::Csr| vec(&c.offsets) + vec(&c.targets) + vec(&c.weights);
+        let a = &self.analysis;
+        let mut parts = self.graph.heap_parts();
+        parts.push(part("search index", self.search.heap_bytes()));
+        parts.extend(self.sem.heap_parts());
+        parts.push(part("file metadata", vec(&self.meta)));
+        parts.push(part(
+            "analysis (ranks, communities, graphs)",
+            csr(&a.deps)
+                + csr(&a.dependents)
+                + vec(&a.load)
+                + vec(&a.colour)
+                + vec(&a.rank)
+                + vec(&a.community)
+                + vec(&a.files),
+        ));
+        if let Some(l) = self.layout.lock().as_ref() {
+            parts.push(part(
+                "layout",
+                vec(&l.rects) + vec(&l.file_counts) + vec(&l.weights) + map(&l.labels),
+            ));
+        }
+        let h = &self.history;
+        let partners: usize = h
+            .coupling
+            .values()
+            .map(|v| vec(v) + v.iter().map(|p| p.path.len()).sum::<usize>())
+            .sum();
+        parts.push(part(
+            "history (churn, owners, coupling)",
+            map(&h.churn)
+                + map(&h.total)
+                + map(&h.owner)
+                + map(&h.coupling)
+                + map(&h.authors)
+                + partners,
+        ));
+        let git = self.git.lock();
+        let commits: usize = git
+            .commits
+            .iter()
+            .map(|c| {
+                c.id.len()
+                    + c.author.len()
+                    + vec(&c.files)
+                    + c.files.iter().map(|f| f.capacity()).sum::<usize>()
+            })
+            .sum::<usize>()
+            + vec(&git.commits);
+        parts.push(part("mined commits", commits));
+        parts.sort_by_key(|p| std::cmp::Reverse(p.bytes));
+        parts
     }
 
     /// The file a node belongs to (itself for files), as a path; None for directories.
@@ -848,6 +914,19 @@ pub fn run_index(shared: &Shared, events: &dyn Events) -> Timings {
     }
 
     let mut e = shared.write();
+    // Indexing grew every list by doubling; give the slack back before the long idle life of
+    // the process (D51).
+    e.graph.shrink_to_fit();
+    e.sem.shrink_to_fit();
+    // With a store, the facts live on disk from here on (D51).
+    if let Some(store) = e.store.clone() {
+        let loader: resolve::FactLoader =
+            Arc::new(move |hash| store.lock().facts(hash).ok().flatten());
+        let meta: Vec<[u8; 32]> = e.meta.iter().map(|m| m.hash).collect();
+        e.sem.offload(loader, |file| {
+            meta.get(file as usize).copied().unwrap_or([0; 32])
+        });
+    }
     e.timings.total_ms = ms(t0);
     e.phase = Phase::Idle;
     e.save_snapshot();
@@ -1165,6 +1244,13 @@ pub fn run_history(shared: &Shared, events: &dyn Events) -> bool {
     shared.write().history = Arc::new(h);
     run_analysis(shared, events);
     true
+}
+
+/// Drops the parsers every worker thread keeps (see terrain_parse::extract::release_parsers).
+/// Call after indexing; the next edit recreates the one it needs.
+pub fn release_parsers() {
+    rayon::broadcast(|_| terrain_parse::extract::release_parsers());
+    terrain_parse::extract::release_parsers();
 }
 
 /// Benchmark support: forgets the `n` newest mined commits (in memory only) so the next
@@ -1528,7 +1614,7 @@ mod tests {
         let e = e.read();
         let buf = e.tile(0, 0, 0);
         assert_eq!(&buf[0..4], b"TRRN");
-        let hits = e.search.search("main", 5, |_| 0.0);
+        let hits = e.find("main", 5);
         // The function `main` (exact name) ranks first; its file is among the hits too.
         let first = e.graph.node(hits[0].slot);
         assert_eq!((first.kind, &*first.name), (NodeKind::Function, "main"));

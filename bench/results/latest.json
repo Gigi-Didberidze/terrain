@@ -1,82 +1,165 @@
 {
-  "date": "2026-11-07T16:55:44.348Z",
-  "commit": "6484594",
+  "date": "2026-12-07T17:12:09.681Z",
+  "commit": "f46880a",
   "machine": {
-    "platform": "win32",
-    "arch": "x64",
-    "cpus": 8,
-    "cpuModel": "11th Gen Intel(R) Core(TM) i5-1135G7 @ 2.40GHz",
-    "memGB": 8
+    "platform": "darwin",
+    "arch": "arm64",
+    "cpus": 12,
+    "cpuModel": "Apple M6",
+    "memGB": 24
   },
   "results": [
     {
+      "repo": "linux",
+      "metric": "startup.spawnToInitializedMs",
+      "value": 4.149958000001789
+    },
+    {
+      "repo": "linux",
+      "metric": "cold.firstMapMs",
+      "value": 135.4323330000043
+    },
+    {
+      "repo": "linux",
+      "metric": "cold.indexMs",
+      "value": 17728.029125
+    },
+    {
+      "repo": "linux",
+      "metric": "memory.rssMB",
+      "value": 1599.546875
+    },
+    {
+      "repo": "linux",
+      "metric": "files",
+      "value": 86602
+    },
+    {
+      "repo": "linux",
+      "metric": "incremental.saveOneFileMs",
+      "value": 0.5773750000080327
+    },
+    {
+      "repo": "linux",
+      "metric": "search.p99Ms",
+      "value": 9.634250000002794
+    },
+    {
+      "repo": "linux",
+      "metric": "neighbourhood.p99Ms",
+      "value": 12.701874999998836
+    },
+    {
+      "repo": "linux",
+      "metric": "warm.mapVisibleMs",
+      "value": 69.42791600000055
+    },
+    {
+      "repo": "vscode",
+      "metric": "startup.spawnToInitializedMs",
+      "value": 2.9218330000003334
+    },
+    {
+      "repo": "vscode",
+      "metric": "cold.firstMapMs",
+      "value": 25.379457999995793
+    },
+    {
+      "repo": "vscode",
+      "metric": "cold.indexMs",
+      "value": 2218.113041000004
+    },
+    {
+      "repo": "vscode",
+      "metric": "memory.rssMB",
+      "value": 336.84375
+    },
+    {
+      "repo": "vscode",
+      "metric": "files",
+      "value": 7707
+    },
+    {
+      "repo": "vscode",
+      "metric": "incremental.saveOneFileMs",
+      "value": 0.3372079999971902
+    },
+    {
+      "repo": "vscode",
+      "metric": "search.p99Ms",
+      "value": 1.1402499999967404
+    },
+    {
+      "repo": "vscode",
+      "metric": "neighbourhood.p99Ms",
+      "value": 3.967917000001762
+    },
+    {
+      "repo": "vscode",
+      "metric": "warm.mapVisibleMs",
+      "value": 10.115334000001894
+    },
+    {
       "repo": "django",
       "metric": "startup.spawnToInitializedMs",
-      "value": 29.09979999999996
+      "value": 2.946624999996857
     },
     {
       "repo": "django",
       "metric": "cold.firstMapMs",
-      "value": 141.29939999999624
+      "value": 27.511040999990655
     },
     {
       "repo": "django",
       "metric": "cold.indexMs",
-      "value": 6482.618199999997
+      "value": 1596.0357499999955
     },
     {
       "repo": "django",
       "metric": "memory.rssMB",
-      "value": 142.62109375
+      "value": 171.109375
     },
     {
       "repo": "django",
       "metric": "files",
-      "value": 6814
+      "value": 6810
     },
     {
       "repo": "django",
       "metric": "incremental.saveOneFileMs",
-      "value": 23.047700000002806
+      "value": 0.18529199999466073
     },
     {
       "repo": "django",
       "metric": "search.p99Ms",
-      "value": 2.9464999999981956
+      "value": 0.676500000001397
     },
     {
       "repo": "django",
       "metric": "neighbourhood.p99Ms",
-      "value": 4.525800000003073
+      "value": 1.135999999998603
     },
     {
       "repo": "django",
       "metric": "warm.mapVisibleMs",
-      "value": 42.14119999999821
+      "value": 8.45204200000444
     }
   ],
-  "misses": [],
-  "regressions": [
+  "misses": [
     {
-      "repo": "django",
-      "metric": "startup.spawnToInitializedMs",
-      "value": 29.09979999999996,
-      "previous": 19.685499999999593,
-      "commit": "6832ed0"
-    },
-    {
-      "repo": "django",
-      "metric": "cold.indexMs",
-      "value": 6482.618199999997,
-      "previous": 463.59170000000086,
-      "commit": "6832ed0"
-    },
-    {
-      "repo": "django",
+      "repo": "linux",
       "metric": "memory.rssMB",
-      "value": 142.62109375,
-      "previous": 22.1015625,
-      "commit": "6832ed0"
+      "value": 1599.546875,
+      "budget": 1024,
+      "key": "memory.rssMB.huge"
+    },
+    {
+      "repo": "vscode",
+      "metric": "memory.rssMB",
+      "value": 336.84375,
+      "budget": 300,
+      "key": "memory.rssMB.1M"
     }
-  ]
+  ],
+  "regressions": []
 }

@@ -23,17 +23,80 @@ const MAX_CANDIDATES: usize = 3;
 pub struct Semantic {
     pub project: Project,
     pub files: FileIndex,
-    facts: HashMap<u32, Arc<FileFacts>>,
+    /// Each file's facts in their compact serialized form (postcard, as stored on disk),
+    /// decoded only while the file is resolved or replaced: about a quarter of the memory of
+    /// the decoded structures, which held one allocation per name (D51).
+    facts: HashMap<u32, Stored>,
+    /// Reads facts stored on disk by content hash (set when the engine has a store).
+    loader: Option<FactLoader>,
+    /// Declared namespaces per file, kept decoded: the same-package check reads them for many
+    /// candidate files per reference.
+    file_namespaces: HashMap<u32, Vec<String>>,
     /// Symbol slots of each file, aligned with `facts.defs`.
     syms: HashMap<u32, Vec<u32>>,
-    defs: HashMap<Box<str>, Vec<u32>>,
-    ref_files: HashMap<Box<str>, HashSet<u32>>,
+    /// Per name: the symbols defining it and the files referencing it. One key per name for
+    /// both, and sorted lists rather than sets: most names have one or two entries (D51).
+    names: HashMap<Box<str>, NameUse>,
     namespaces: HashMap<String, Vec<String>>,
     pub imports_of: HashMap<u32, Vec<u32>>,
     /// Import specifiers that resolved to nothing in the workspace, per file (external or missing).
     pub unresolved: HashMap<u32, u32>,
     /// Name-matched calls the language server contradicted, per calling file: (from, to) ids.
     pub rejected: HashMap<u32, HashSet<(NodeId, NodeId)>>,
+}
+
+/// Where a file's facts live.
+enum Stored {
+    /// In memory, encoded: while indexing, and for files edited since.
+    Inline(Box<[u8]>),
+    /// Only in the on-disk store, under this content hash (after a full index; D51).
+    OnDisk([u8; 32]),
+}
+
+/// Reads one file's encoded facts from the store by content hash.
+pub type FactLoader = std::sync::Arc<dyn Fn(&[u8; 32]) -> Option<Vec<u8>> + Send + Sync>;
+
+/// Where one name is defined and referenced: one list, defining symbol slots first, then the
+/// referencing files (sorted). One allocation per name instead of two; there are over a million
+/// names in a kernel-sized repository (D51).
+#[derive(Default)]
+struct NameUse {
+    ids: Vec<u32>,
+    defs: u32,
+}
+
+impl NameUse {
+    fn defs(&self) -> &[u32] {
+        &self.ids[..self.defs as usize]
+    }
+    fn refs(&self) -> &[u32] {
+        &self.ids[self.defs as usize..]
+    }
+    fn add_def(&mut self, slot: u32) {
+        self.ids.insert(self.defs as usize, slot);
+        self.defs += 1;
+    }
+    fn remove_def(&mut self, slot: u32) {
+        if let Some(i) = self.defs().iter().position(|&s| s == slot) {
+            self.ids.remove(i);
+            self.defs -= 1;
+        }
+    }
+    fn add_ref(&mut self, file: u32) {
+        let d = self.defs as usize;
+        if let Err(i) = self.ids[d..].binary_search(&file) {
+            self.ids.insert(d + i, file);
+        }
+    }
+    fn remove_ref(&mut self, file: u32) {
+        let d = self.defs as usize;
+        if let Ok(i) = self.ids[d..].binary_search(&file) {
+            self.ids.remove(d + i);
+        }
+    }
+    fn is_empty(&self) -> bool {
+        self.ids.is_empty()
+    }
 }
 
 /// Edges computed for one file, applied later under the write lock.
@@ -72,8 +135,103 @@ fn edge_kind(r: RefKind) -> EdgeKind {
 }
 
 impl Semantic {
-    pub fn facts(&self, file: u32) -> Option<&Arc<FileFacts>> {
-        self.facts.get(&file)
+    /// Approximate heap use by part (see terrain_core::heap).
+    pub fn heap_parts(&self) -> Vec<terrain_core::heap::Part> {
+        use terrain_core::heap::{map, part, vec};
+        let facts: usize = self
+            .facts
+            .values()
+            .map(|f| match f {
+                Stored::Inline(b) => b.len(),
+                Stored::OnDisk(_) => 0,
+            })
+            .sum();
+        let namespaces: usize = self
+            .file_namespaces
+            .values()
+            .map(|v| vec(v) + v.iter().map(|n| n.capacity()).sum::<usize>())
+            .sum();
+        vec![
+            part(
+                "facts (defs, refs, imports per file, compact)",
+                map(&self.facts) + facts,
+            ),
+            part(
+                "declared namespaces per file",
+                map(&self.file_namespaces) + namespaces,
+            ),
+            part(
+                "name index (definitions and references by name)",
+                map(&self.names)
+                    + self
+                        .names
+                        .iter()
+                        .map(|(k, v)| k.len() + vec(&v.ids))
+                        .sum::<usize>(),
+            ),
+            part("file index (import resolution)", self.files.heap_bytes()),
+            part(
+                "symbol slots per file",
+                map(&self.syms) + self.syms.values().map(vec).sum::<usize>(),
+            ),
+            part(
+                "imports per file",
+                map(&self.imports_of) + self.imports_of.values().map(vec).sum::<usize>(),
+            ),
+        ]
+    }
+
+    /// Gives back room the name indexes grew into while indexing (see Graph::shrink_to_fit).
+    pub fn shrink_to_fit(&mut self) {
+        use terrain_core::graph::exact;
+        for v in self.names.values_mut() {
+            exact(&mut v.ids);
+        }
+        for v in self.syms.values_mut() {
+            exact(v);
+        }
+        self.names.shrink_to_fit();
+        self.syms.shrink_to_fit();
+        self.facts.shrink_to_fit();
+        self.imports_of.shrink_to_fit();
+    }
+
+    /// The entry for `name`, created if new (allocating the key only then).
+    fn name_use(&mut self, name: &str) -> &mut NameUse {
+        if !self.names.contains_key(name) {
+            self.names.insert(name.into(), NameUse::default());
+        }
+        self.names.get_mut(name).expect("just inserted")
+    }
+
+    fn decode(&self, s: &Stored) -> Option<FileFacts> {
+        match s {
+            Stored::Inline(b) => FileFacts::decode(b),
+            Stored::OnDisk(hash) => {
+                let bytes = self.loader.as_ref().and_then(|l| l(hash));
+                if bytes.is_none() {
+                    eprintln!("facts missing from the store for a file; it stays unresolved until it changes");
+                }
+                FileFacts::decode(&bytes?)
+            }
+        }
+    }
+
+    /// Moves every file's facts out of memory, keeping only its content hash: after a full
+    /// index the facts are needed only when a file is re-resolved, and the store already holds
+    /// them under that hash. Files edited later keep theirs in memory again.
+    pub fn offload(&mut self, loader: FactLoader, hash_of: impl Fn(u32) -> [u8; 32]) {
+        self.loader = Some(loader);
+        for (&file, s) in self.facts.iter_mut() {
+            if matches!(s, Stored::Inline(_)) {
+                *s = Stored::OnDisk(hash_of(file));
+            }
+        }
+    }
+
+    /// A file's facts, decoded (a fresh copy: decode once per use, not per item).
+    pub fn facts(&self, file: u32) -> Option<FileFacts> {
+        self.decode(self.facts.get(&file)?)
     }
 
     pub fn has_facts(&self, file: u32) -> bool {
@@ -96,24 +254,25 @@ impl Semantic {
         is_test: bool,
     ) -> HashSet<Box<str>> {
         let path = g.path(file).unwrap_or("").to_string();
-        let old = self.facts.remove(&file);
+        let old = self.facts.remove(&file).and_then(|s| self.decode(&s));
+        self.file_namespaces.remove(&file);
         let old_syms = self.syms.remove(&file).unwrap_or_default();
         let mut before: HashMap<(&str, NodeKind), u32> = HashMap::new();
         if let Some(o) = &old {
             for (d, &slot) in o.defs.iter().zip(&old_syms) {
                 *before.entry((d.name.as_str(), d.kind)).or_default() += 1;
-                if let Some(v) = self.defs.get_mut(d.name.as_str()) {
-                    v.retain(|&s| s != slot);
-                    if v.is_empty() {
-                        self.defs.remove(d.name.as_str());
+                if let Some(u) = self.names.get_mut(d.name.as_str()) {
+                    u.remove_def(slot);
+                    if u.is_empty() {
+                        self.names.remove(d.name.as_str());
                     }
                 }
             }
             for r in &o.refs {
-                if let Some(set) = self.ref_files.get_mut(r.name.as_str()) {
-                    set.remove(&file);
-                    if set.is_empty() {
-                        self.ref_files.remove(r.name.as_str());
+                if let Some(u) = self.names.get_mut(r.name.as_str()) {
+                    u.remove_ref(file);
+                    if u.is_empty() {
+                        self.names.remove(r.name.as_str());
                     }
                 }
             }
@@ -143,16 +302,10 @@ impl Semantic {
         let mut after: HashMap<(&str, NodeKind), u32> = HashMap::new();
         for (d, &slot) in facts.defs.iter().zip(&diff.slots) {
             *after.entry((d.name.as_str(), d.kind)).or_default() += 1;
-            self.defs
-                .entry(d.name.as_str().into())
-                .or_default()
-                .push(slot);
+            self.name_use(&d.name).add_def(slot);
         }
         for r in &facts.refs {
-            self.ref_files
-                .entry(r.name.as_str().into())
-                .or_default()
-                .insert(file);
+            self.name_use(&r.name).add_ref(file);
         }
         for ns in &facts.namespaces {
             self.namespaces
@@ -174,7 +327,11 @@ impl Semantic {
         self.syms.insert(file, diff.slots);
         let empty = facts.defs.is_empty() && facts.refs.is_empty() && facts.imports.is_empty();
         if !empty || old.is_some() {
-            self.facts.insert(file, facts);
+            if !facts.namespaces.is_empty() {
+                self.file_namespaces.insert(file, facts.namespaces.clone());
+            }
+            self.facts
+                .insert(file, Stored::Inline(facts.encode().into_boxed_slice()));
         }
         changed
     }
@@ -187,6 +344,7 @@ impl Semantic {
             HashSet::new()
         };
         self.facts.remove(&file);
+        self.file_namespaces.remove(&file);
         self.syms.remove(&file);
         self.imports_of.remove(&file);
         self.unresolved.remove(&file);
@@ -197,8 +355,8 @@ impl Semantic {
     pub fn referencing(&self, names: &HashSet<Box<str>>) -> HashSet<u32> {
         let mut out = HashSet::new();
         for n in names {
-            if let Some(f) = self.ref_files.get(n) {
-                out.extend(f.iter().copied());
+            if let Some(u) = self.names.get(n) {
+                out.extend(u.refs().iter().copied());
             }
         }
         out
@@ -210,7 +368,7 @@ impl Semantic {
         g: &Graph,
         file: u32,
     ) -> Vec<(terrain_parse::Import, Vec<String>)> {
-        let (Some(facts), Some(from)) = (self.facts.get(&file), g.path(file)) else {
+        let (Some(facts), Some(from)) = (self.facts(file), g.path(file)) else {
             return Vec::new();
         };
         let ctx = Ctx {
@@ -229,7 +387,7 @@ impl Semantic {
 
     /// Computes a file's edges without mutating anything (safe to run in parallel).
     pub fn compute(&self, g: &Graph, file: u32) -> Option<FileEdges> {
-        let facts = self.facts.get(&file)?;
+        let facts = self.facts(file)?;
         let syms = self.syms.get(&file)?;
         let from = g.path(file)?;
         let lang = g.node(file).lang;
@@ -282,7 +440,12 @@ impl Semantic {
         let dir = g.node(file).parent;
         let fam = family(lang);
         for r in &facts.refs {
-            let Some(cands) = self.defs.get(r.name.as_str()) else {
+            let Some(cands) = self
+                .names
+                .get(r.name.as_str())
+                .map(|u| u.defs())
+                .filter(|d| !d.is_empty())
+            else {
                 continue;
             };
             let src = r
@@ -303,9 +466,10 @@ impl Semantic {
             let same_package = |f: u32| {
                 g.node(f).parent == dir
                     || (!facts.namespaces.is_empty()
-                        && self.facts.get(&f).is_some_and(|o| {
-                            o.namespaces.iter().any(|n| facts.namespaces.contains(n))
-                        }))
+                        && self
+                            .file_namespaces
+                            .get(&f)
+                            .is_some_and(|o| o.iter().any(|n| facts.namespaces.contains(n))))
             };
             let tiers: [Box<dyn Fn(u32) -> bool>; 4] = [
                 Box::new(|s| g.node(s).file == file),

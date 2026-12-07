@@ -25,6 +25,24 @@ fn name_of(p: &str) -> &str {
 }
 
 impl FileIndex {
+    /// Approximate heap use (see terrain_core::heap).
+    pub fn heap_bytes(&self) -> usize {
+        use terrain_core::heap::{map, set, vec};
+        let lists = |m: &HashMap<String, Vec<String>>| {
+            map(m)
+                + m.iter()
+                    .map(|(k, v)| {
+                        k.capacity() + vec(v) + v.iter().map(|s| s.capacity()).sum::<usize>()
+                    })
+                    .sum::<usize>()
+        };
+        set(&self.files)
+            + self.files.iter().map(|s| s.capacity()).sum::<usize>()
+            + lists(&self.by_name)
+            + lists(&self.by_dir)
+            + lists(&self.dir_names)
+    }
+
     pub fn add(&mut self, path: &str) {
         if !self.files.insert(path.to_string()) {
             return;

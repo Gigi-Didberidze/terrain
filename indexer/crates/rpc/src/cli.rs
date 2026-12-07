@@ -40,7 +40,7 @@ pub fn imports(args: &[String]) {
 
 pub fn index(args: &[String]) {
     let Some(root) = args.first() else {
-        eprintln!("usage: terrain-indexer index <root> [--store <db>]");
+        eprintln!("usage: terrain-indexer index <root> [--store <db>] [--memory]");
         std::process::exit(2);
     };
     let store = args
@@ -52,9 +52,26 @@ pub fn index(args: &[String]) {
     let shared = Engine::new(&PathBuf::from(root), store, Options::default()).shared();
     let t = run_index(&shared, &NoEvents);
     let e = shared.read();
-    let rss = memory_stats::memory_stats()
-        .map(|m| m.physical_mem as f64 / 1048576.0)
-        .unwrap_or(0.0);
+    let rss_now = || {
+        memory_stats::memory_stats()
+            .map(|m| m.physical_mem as f64 / 1048576.0)
+            .unwrap_or(0.0)
+    };
+    let before = rss_now();
+    crate::release_memory();
+    let rss = rss_now();
+    if args.iter().any(|a| a == "--memory") {
+        eprintln!("process memory: {before:.0} MB after indexing, {rss:.0} MB after returning freed memory");
+        let [r, pr, c, pc] = crate::allocator_info();
+        let mb = |b: usize| b as f64 / 1048576.0;
+        eprintln!(
+            "allocator: rss {:.0} MB (peak {:.0}), mimalloc committed {:.0} MB (peak {:.0})",
+            mb(r),
+            mb(pr),
+            mb(c),
+            mb(pc)
+        );
+    }
     let mut symbols = 0usize;
     let mut edges = [0usize; 7];
     for (slot, n) in e.graph.nodes.iter().enumerate() {
@@ -85,6 +102,31 @@ pub fn index(args: &[String]) {
         t.total_ms,
         rss
     );
+    if args.iter().any(|a| a == "--memory") {
+        // Where the memory goes: approximate heap per structure, largest first (stderr, so the
+        // JSON line above stays machine-readable).
+        let parts = e.memory_report();
+        let total: usize = parts.iter().map(|p| p.bytes).sum();
+        eprintln!("heap by structure (approximate; process RSS {rss:.0} MB):");
+        for p in &parts {
+            eprintln!(
+                "  {:>8.1} MB  {:>4.1}%  {}",
+                p.bytes as f64 / 1048576.0,
+                100.0 * p.bytes as f64 / total.max(1) as f64,
+                p.name
+            );
+        }
+        eprintln!("  {:>8.1} MB  counted in total", total as f64 / 1048576.0);
+        match crate::live_bytes() {
+            Some(live) => eprintln!(
+                "  {:>8.1} MB  actually allocated (alloc-stats)",
+                live as f64 / 1048576.0
+            ),
+            None => {
+                eprintln!("  (build with --features alloc-stats to see bytes actually allocated)")
+            }
+        }
+    }
 }
 
 /// `terrain-indexer analyse <root>`: load-bearing ranking, communities, cycles, dead code.

@@ -7,6 +7,15 @@
 use crate::model::*;
 use std::collections::HashMap;
 
+/// Replaces a list holding spare capacity with an exactly sized copy. `shrink_to_fit` alone
+/// frees nothing here: mimalloc reallocates in place when shrinking by less than half, so the
+/// spare room stays allocated (measured, D51).
+pub fn exact<T: Clone>(v: &mut Vec<T>) {
+    if v.capacity() > v.len() {
+        *v = v.as_slice().to_vec();
+    }
+}
+
 #[derive(Default)]
 pub struct Graph {
     pub nodes: Vec<Node>,
@@ -44,6 +53,29 @@ pub struct SymbolDiff {
 }
 
 impl Graph {
+    /// Approximate heap use by part (see heap.rs).
+    pub fn heap_parts(&self) -> Vec<crate::heap::Part> {
+        use crate::heap::{map, part, vec};
+        let names: usize = self.nodes.iter().map(|n| n.name.len()).sum();
+        let lists = |v: &Vec<Vec<EdgeRec>>| vec(v) + v.iter().map(vec).sum::<usize>();
+        vec![
+            part("graph.nodes", vec(&self.nodes) + names),
+            part("graph.edges", lists(&self.out) + lists(&self.inn)),
+            part(
+                "graph.children",
+                vec(&self.children) + self.children.iter().map(vec).sum::<usize>(),
+            ),
+            part(
+                "graph.index (ids, paths)",
+                map(&self.by_id)
+                    + map(&self.by_path)
+                    + map(&self.paths)
+                    + self.by_path.keys().map(|k| k.len()).sum::<usize>()
+                    + self.paths.values().map(|k| k.len()).sum::<usize>(),
+            ),
+        ]
+    }
+
     pub fn new(root_name: &str) -> Self {
         let mut g = Graph::default();
         let root = g.push(Node {
@@ -86,6 +118,25 @@ impl Graph {
         self.by_id.reserve(n);
         self.by_path.reserve(n);
         self.paths.reserve(n);
+    }
+
+    /// Gives back the room vectors grew into while indexing (each edge list doubles as it
+    /// fills, leaving up to half unused). Call after a full index; later edits grow lists again
+    /// only where they change.
+    pub fn shrink_to_fit(&mut self) {
+        for list in self.out.iter_mut().chain(self.inn.iter_mut()) {
+            exact(list);
+        }
+        for c in self.children.iter_mut() {
+            exact(c);
+        }
+        self.nodes.shrink_to_fit();
+        self.children.shrink_to_fit();
+        self.out.shrink_to_fit();
+        self.inn.shrink_to_fit();
+        self.by_id.shrink_to_fit();
+        self.by_path.shrink_to_fit();
+        self.paths.shrink_to_fit();
     }
 
     fn push(&mut self, node: Node) -> u32 {

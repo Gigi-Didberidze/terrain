@@ -1,6 +1,7 @@
 //! terrain-core: graph model, storage, layout, tiles and metrics.
 
 pub mod graph;
+pub mod heap;
 pub mod layout;
 pub mod metrics;
 pub mod model;

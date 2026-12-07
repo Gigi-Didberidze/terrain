@@ -13,6 +13,13 @@ thread_local! {
     static PARSERS: RefCell<HashMap<Lang, Parser>> = RefCell::new(HashMap::new());
 }
 
+/// Drops this thread's parsers. A parser keeps its internal buffers at the size of the largest
+/// file it parsed; after indexing they are dead weight until the next edit, which recreates a
+/// parser cheaply.
+pub fn release_parsers() {
+    PARSERS.with(|p| p.borrow_mut().clear());
+}
+
 pub fn parse(lang: Lang, src: &[u8]) -> Option<Tree> {
     let spec = spec(lang)?;
     PARSERS.with(|p| {

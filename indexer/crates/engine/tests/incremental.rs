@@ -151,14 +151,18 @@ def missing_name(x):
     }
 }
 
-fn run(seed: u64, steps: usize) {
+fn run(seed: u64, steps: usize, with_store: bool) {
     let tmp = tempfile::tempdir().unwrap();
     let root: PathBuf = tmp.path().join("ws");
     copy_dir(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../fixtures/python"),
         &root,
     );
-    let live = Engine::new(&root, None, Options::default()).shared();
+    // With a store, the facts leave memory after the first index and every re-resolution
+    // reads them back from it (D51).
+    let store =
+        with_store.then(|| terrain_core::store::Store::open(&tmp.path().join("index.db")).unwrap());
+    let live = Engine::new(&root, store, Options::default()).shared();
     run_index(&live, &NoEvents);
     let mut rng = Lcg(seed);
     for step in 0..steps {
@@ -186,6 +190,13 @@ fn run(seed: u64, steps: usize) {
 #[test]
 fn incremental_equals_cold_index() {
     for seed in [1, 7, 42, 1234, 99, 2026] {
-        run(seed, 30);
+        run(seed, 30, false);
+    }
+}
+
+#[test]
+fn incremental_equals_cold_index_with_facts_on_disk() {
+    for seed in [3, 11, 2026] {
+        run(seed, 30, true);
     }
 }

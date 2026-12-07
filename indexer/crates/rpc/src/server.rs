@@ -35,6 +35,11 @@ impl Events for RpcEvents {
         Box::new(self.clone())
     }
     fn progress(&self, phase: Phase, done: u64, total: u64) {
+        if phase == Phase::Idle {
+            // Indexing is over: return what parsing freed before anyone (the editor, the
+            // benchmark) looks at the process's memory.
+            crate::release_memory();
+        }
         self.0.notify(
             notification::INDEX_PROGRESS,
             &p::ProgressParams {
@@ -556,8 +561,7 @@ fn dispatch(s: &Shared, m: &str, params: Value, outbox: &Outbox) -> RpcResult {
             let t = Instant::now();
             let e = s.read();
             let hits = e
-                .search
-                .search(&sp.query, sp.limit.min(500) as usize, |_| 0.0)
+                .find(&sp.query, sp.limit.min(500) as usize)
                 .into_iter()
                 .filter_map(|h| {
                     let n = e.graph.get(h.slot)?;
