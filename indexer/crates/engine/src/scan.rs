@@ -364,10 +364,7 @@ pub fn is_generated(path: &str, bytes: &[u8]) -> bool {
     }
     // Minified: very long lines in the first 4 KiB.
     let sample = &bytes[..bytes.len().min(4096)];
-    if sample.len() >= 4096 && !sample.contains(&b'\n') {
-        return true;
-    }
-    false
+    sample.len() >= 4096 && !sample.contains(&b'\n')
 }
 
 /// Lines above which text formats count as data rather than hand-written config.
