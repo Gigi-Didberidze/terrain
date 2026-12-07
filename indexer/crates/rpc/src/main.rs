@@ -158,6 +158,7 @@ fn main() {
         Some("analyse") => return cli::analyse(&args[2..]),
         Some("cycles") => return cli::cycles(&args[2..]),
         Some("history") => return cli::history(&args[2..]),
+        Some("search") => return cli::search(&args[2..]),
         _ => {}
     }
 

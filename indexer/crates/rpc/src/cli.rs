@@ -288,3 +288,66 @@ pub fn history(args: &[String]) {
     }
     println!("{out}");
 }
+
+/// `terrain-indexer search <root>`: indexes, then types the first 1 to 6 characters of 40 real
+/// file names one keystroke at a time (as bench/scenarios.mjs does) and prints latency by query
+/// length. RAYON_NUM_THREADS limits the cores, to match a smaller machine.
+pub fn search(args: &[String]) {
+    let Some(root) = args.first() else {
+        eprintln!("usage: terrain-indexer search <root>");
+        std::process::exit(2);
+    };
+    let shared = Engine::new(&PathBuf::from(root), None, Options::default()).shared();
+    run_index(&shared, &NoEvents);
+    let e = shared.read();
+    let mut names: Vec<String> = e
+        .graph
+        .files()
+        .filter_map(|(_, p)| {
+            let n = p.rsplit('/').next()?;
+            let ext_ok = [".py", ".ts", ".c", ".go", ".rs", ".java", ".rb"]
+                .iter()
+                .any(|x| n.ends_with(x));
+            let stem = n.rsplit_once('.').map(|(s, _)| s).unwrap_or(n);
+            (ext_ok && stem.len() >= 4).then(|| stem.to_string())
+        })
+        .collect();
+    names.sort();
+    let picks: Vec<&String> = (0..40.min(names.len()))
+        .map(|i| &names[(i * 7919) % names.len()])
+        .collect();
+    let mut by_len: Vec<Vec<f64>> = vec![Vec::new(); 7];
+    let mut all = Vec::new();
+    for _ in 0..3 {
+        for name in &picks {
+            for k in 1..=name.len().min(6) {
+                let t = std::time::Instant::now();
+                let hits = e.find(&name[..k], 30);
+                let ms = t.elapsed().as_secs_f64() * 1000.0;
+                std::hint::black_box(hits);
+                by_len[k].push(ms);
+                all.push(ms);
+            }
+        }
+    }
+    let pct = |v: &mut Vec<f64>, p: f64| {
+        v.sort_by(|a, b| a.total_cmp(b));
+        v[(((p / 100.0) * v.len() as f64) as usize).min(v.len() - 1)]
+    };
+    println!(
+        "threads {}  entries {}  all: p50 {:.1} ms  p99 {:.1} ms",
+        rayon::current_num_threads(),
+        e.search.len(),
+        pct(&mut all.clone(), 50.0),
+        pct(&mut all, 99.0)
+    );
+    for (k, v) in by_len.iter_mut().enumerate().skip(1) {
+        if !v.is_empty() {
+            println!(
+                "  {k} chars: p50 {:.1} ms  max {:.1} ms",
+                pct(&mut v.clone(), 50.0),
+                pct(v, 100.0)
+            );
+        }
+    }
+}

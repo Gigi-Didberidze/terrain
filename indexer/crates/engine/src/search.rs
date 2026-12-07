@@ -188,9 +188,13 @@ impl SearchIndex {
         }
         let qmask = char_mask(&q);
         let has_slash = q.contains(&b'/');
-        let mut hits: Vec<Hit> = self
+        // Each worker keeps only its best `limit` hits; short queries match half a million
+        // names, and collecting and sorting them all cost more than scoring them (D51).
+        let hits: Vec<Hit> = self
             .entries
             .par_iter()
+            // Large pieces: each one builds and merges its own top list.
+            .with_min_len(4096)
             .filter(|e| {
                 // Paths take part for files, and for symbols only in "path/name" queries.
                 let mask = if e.is_file || has_slash {
@@ -200,12 +204,42 @@ impl SearchIndex {
                 };
                 mask & qmask == qmask
             })
-            .filter_map(|e| {
+            .fold(Vec::new, |mut top: Vec<Hit>, e| {
                 let name = names(e.slot).as_bytes();
+                let path = &self.paths[e.path as usize];
+                let boost = boost(e.slot);
+                // Skip without scoring when even a perfect match could not enter the top list:
+                // most long names on short queries (D51). Ties can still win on slot order, so
+                // only a strictly lower bound skips.
+                if top.len() == limit {
+                    let worst = top[limit - 1].score;
+                    let by_name = if has_slash { None } else { max_score(&q, name) };
+                    let by_path = if e.is_file {
+                        max_score(&q, path).map(|s| s * 0.6)
+                    } else if has_slash {
+                        // "path/name": its first character is the path's; its length is known.
+                        max_score(&q, path).map(|_| {
+                            let n = path.len() + 1 + name.len();
+                            let first = path[0].eq_ignore_ascii_case(&q[0]);
+                            let b = if q.len() == n && first {
+                                1000.0
+                            } else {
+                                28.0 + 38.0 * (q.len() - 1) as f32 + if first { 60.0 } else { 0.0 }
+                                    - (n - q.len()) as f32 * 0.25
+                            };
+                            b * 0.6
+                        })
+                    } else {
+                        None
+                    };
+                    match by_name.into_iter().chain(by_path).reduce(f32::max) {
+                        Some(best) if best + boost >= worst => {}
+                        _ => return top,
+                    }
+                }
                 let s = if has_slash { None } else { score(&q, name) };
                 let s = s.or_else(|| {
                     // Fall back to the full path: "vs/base/arr" finds src/vs/base/common/arrays.ts.
-                    let path = &self.paths[e.path as usize];
                     if e.is_file {
                         return score(&q, path).map(|s| s * 0.6);
                     }
@@ -217,20 +251,67 @@ impl SearchIndex {
                     full.push(b'/');
                     full.extend_from_slice(name);
                     score(&q, &full).map(|s| s * 0.6)
-                })?;
-                Some(Hit {
-                    slot: e.slot,
-                    score: s + boost(e.slot),
-                })
+                });
+                if let Some(s) = s {
+                    keep_best(
+                        &mut top,
+                        Hit {
+                            slot: e.slot,
+                            score: s + boost,
+                        },
+                        limit,
+                    );
+                }
+                top
             })
-            .collect();
-        hits.par_sort_unstable_by(|a, b| b.score.total_cmp(&a.score).then(a.slot.cmp(&b.slot)));
-        hits.truncate(limit);
+            .reduce(Vec::new, |mut a, b| {
+                for h in b {
+                    keep_best(&mut a, h, limit);
+                }
+                a
+            });
         hits
     }
 }
 
 const NO_ENTRY: u32 = u32::MAX;
+
+/// The highest score `score` can give query `q` (lowercase) against `s`: every character
+/// matched at a word boundary and run on from the previous one, plus the start and prefix
+/// bonuses, which need `s` to begin with the query's first character (one byte to check).
+/// Must stay an upper bound of `score`, or search would miss results.
+fn max_score(q: &[u8], s: &[u8]) -> Option<f32> {
+    let (ql, n) = (q.len(), s.len());
+    if ql > n || ql == 0 {
+        return None;
+    }
+    let first = s[0].eq_ignore_ascii_case(&q[0]);
+    if ql == n && first {
+        return Some(1000.0);
+    }
+    let start = if first { 60.0 } else { 0.0 };
+    Some(28.0 + 38.0 * (ql - 1) as f32 + start - (n - ql) as f32 * 0.25)
+}
+
+/// Ranking order: higher score first, then lower slot (deterministic ties).
+fn better(a: &Hit, b: &Hit) -> std::cmp::Ordering {
+    b.score.total_cmp(&a.score).then(a.slot.cmp(&b.slot))
+}
+
+/// Inserts `h` into `top` (sorted by `better`), keeping at most `limit` hits.
+fn keep_best(top: &mut Vec<Hit>, h: Hit, limit: usize) {
+    if limit == 0 {
+        return;
+    }
+    if top.len() == limit && better(&h, &top[limit - 1]) != std::cmp::Ordering::Less {
+        return;
+    }
+    let i = top
+        .binary_search_by(|x| better(x, &h))
+        .unwrap_or_else(|i| i);
+    top.insert(i, h);
+    top.truncate(limit);
+}
 
 /// A byte string read in lowercase, without copying it.
 struct Lower<'a>(&'a [u8]);
@@ -394,6 +475,130 @@ mod tests {
         let ix = index();
         // query.py and QuerySet live in the same file: one path, not two.
         assert_eq!(ix.paths.len(), 4);
+    }
+
+    /// Generated names: camelCase, snake_case and dotted file names over a small alphabet, so
+    /// short queries match many of them and scores tie often.
+    fn generated(n: usize) -> Vec<String> {
+        let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut rnd = |m: u64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x % m
+        };
+        let parts = [
+            "get", "set", "Map", "array", "Arr", "init", "io", "a", "x", "Node", "queue", "buf",
+        ];
+        (0..n)
+            .map(|_| {
+                let k = 1 + rnd(3) as usize;
+                let mut s = String::new();
+                for j in 0..k {
+                    if j > 0 && rnd(2) == 0 {
+                        s.push('_');
+                    }
+                    s.push_str(parts[rnd(parts.len() as u64) as usize]);
+                }
+                if rnd(4) == 0 {
+                    s.push_str(".rs");
+                }
+                s
+            })
+            .collect()
+    }
+
+    #[test]
+    fn max_score_bounds_every_score() {
+        let names = generated(3000);
+        for q in [
+            "a", "g", "ar", "sm", "nod", "get_", "x", "io", "queue", "initmap",
+        ] {
+            for n in &names {
+                if let Some(sc) = score(q.as_bytes(), n.as_bytes()) {
+                    let ub = max_score(q.as_bytes(), n.as_bytes()).unwrap();
+                    assert!(sc <= ub, "{q} in {n}: score {sc} above bound {ub}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pruned_search_equals_brute_force() {
+        let names = generated(5000);
+        let mut ix = SearchIndex::default();
+        for (i, n) in names.iter().enumerate() {
+            // Every fifth entry is a file named n in its own folder; the rest are symbols.
+            let path = if i % 5 == 0 {
+                format!("src/m{}/{n}", i % 7)
+            } else {
+                format!("src/m{}/f.rs", i % 7)
+            };
+            ix.upsert(i as u32, n, &path);
+        }
+        let name_of = |s: u32| names[s as usize].as_str();
+        for q in [
+            "a",
+            "g",
+            "m",
+            "ar",
+            "se",
+            "nod",
+            "getm",
+            "x_",
+            "q",
+            "io",
+            "src/m3",
+            "m2/getmap",
+        ] {
+            for limit in [1, 5, 30] {
+                let got: Vec<u32> = ix
+                    .search(q, limit, &name_of, |_| 0.0)
+                    .iter()
+                    .map(|h| h.slot)
+                    .collect();
+                // Brute force: score everything with the same rules, sort, take the top.
+                let ql = q.to_ascii_lowercase();
+                let mut all: Vec<Hit> = Vec::new();
+                for (i, n) in names.iter().enumerate() {
+                    let e = &ix.entries[ix.pos[i] as usize];
+                    let path = &ix.paths[e.path as usize];
+                    let has_slash = ql.contains('/');
+                    let mask = if e.is_file || has_slash {
+                        e.full_mask
+                    } else {
+                        e.name_mask
+                    };
+                    if mask & char_mask(ql.as_bytes()) != char_mask(ql.as_bytes()) {
+                        continue;
+                    }
+                    let by_name = if has_slash {
+                        None
+                    } else {
+                        score(ql.as_bytes(), n.as_bytes())
+                    };
+                    let sc = by_name.or_else(|| {
+                        if e.is_file {
+                            score(ql.as_bytes(), path).map(|s| s * 0.6)
+                        } else if has_slash {
+                            let full = [path.as_ref(), b"/", n.as_bytes()].concat();
+                            score(ql.as_bytes(), &full).map(|s| s * 0.6)
+                        } else {
+                            None
+                        }
+                    });
+                    if let Some(sc) = sc {
+                        all.push(Hit {
+                            slot: i as u32,
+                            score: sc,
+                        });
+                    }
+                }
+                all.sort_by(better);
+                let want: Vec<u32> = all.iter().take(limit).map(|h| h.slot).collect();
+                assert_eq!(got, want, "query {q:?} limit {limit}");
+            }
+        }
     }
 
     #[test]
