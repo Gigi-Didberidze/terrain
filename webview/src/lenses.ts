@@ -3,7 +3,8 @@
 import { contrast, mix, ramp, type RGBA, type Theme } from "./render/theme.ts";
 import { FLAG_BLAST, FLAG_CHANGED, KIND_DIR, KIND_FILE, type Item } from "./tiles.ts";
 
-export type LensId = 1 | 2 | 3 | 4 | 5 | 6;
+/** 0 = no lens: plain greys, the default. */
+export type LensId = 0 | 1 | 2 | 3 | 4 | 5 | 6;
 
 export interface LensDef {
   id: LensId;
@@ -19,12 +20,13 @@ export interface LensDef {
 }
 
 export const LENSES: Record<LensId, LensDef> = {
-  1: { id: 1, name: "Structure", legend: "Structure: colour = module found from dependencies and co-change (8 largest), grey = other" },
-  2: { id: 2, name: "Load-bearing", legend: "Load-bearing: stronger = more depends on it (PageRank, log scale)" },
-  3: { id: 3, name: "Churn", legend: "Churn: stronger = more commits in the last 90 days (log scale)", history: true },
-  4: { id: 4, name: "Coupling", legend: "Coupling: files that change with the selection; red = no code link (hidden dependency)", history: true },
-  5: { id: 5, name: "Ownership", legend: "Ownership: top author by commits", history: true },
-  6: { id: 6, name: "Change", legend: "Change: changed on this branch (strong), depends on a change (light)", review: true },
+  0: { id: 0, name: "Plain", legend: "Size is lines of code. Tests, docs and generated files are faded. Keys 1-6 add colour" },
+  1: { id: 1, name: "Structure", legend: "Structure: colour is a module found from dependencies and co-change (8 largest), grey is other. Size is lines" },
+  2: { id: 2, name: "Load-bearing", legend: "Load-bearing: stronger means more depends on it. Size is lines" },
+  3: { id: 3, name: "Churn", legend: "Churn: stronger means more commits in the last 90 days. Size is lines", history: true },
+  4: { id: 4, name: "Coupling", legend: "Coupling: files that change with the selection; red means no code link (hidden dependency)", history: true },
+  5: { id: 5, name: "Ownership", legend: "Ownership: top author by commits. Size is lines", history: true },
+  6: { id: 6, name: "Change", legend: "Change: changed on this branch (strong), depends on a change (light). Size is lines", review: true },
 };
 
 /** A co-change partner of the selected file (Coupling lens). */

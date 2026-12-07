@@ -1,9 +1,9 @@
 // Turns visible tile items into renderer input. Pure functions so they can be unit-tested.
 import type { Camera } from "./camera.ts";
 import type { Label, Line, RectBatch } from "./render/types.ts";
-import type { RGBA, Theme } from "./render/theme.ts";
+import { contrast, mix, tint, type RGBA, type Theme } from "./render/theme.ts";
 import { textOn } from "./lenses.ts";
-import { FLAG_DATA, FLAG_GENERATED, KIND_DIR, KIND_FILE, type DecodedTile, type Item } from "./tiles.ts";
+import { FLAG_DATA, FLAG_GENERATED, FLAG_TEST, KIND_DIR, KIND_FILE, type DecodedTile, type Item } from "./tiles.ts";
 
 /** What decides fills: the theme and the active lens. Selection is drawn as an overlay. */
 export interface BaseStyle {
@@ -12,6 +12,55 @@ export interface BaseStyle {
   lensColor: (it: Item) => RGBA | null;
   /** Items to mute (e.g. the Coupling lens mutes everything but partners). */
   muted?: (it: Item) => boolean;
+  /** The selection and its shown connections: everything else is dimmed (no lens active). */
+  focus?: Focus | null;
+}
+
+export type FocusRole = "self" | "uses" | "usedBy";
+
+export interface Rect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/** The selected node and the connections drawn for it. */
+export interface Focus {
+  roles: Map<number, FocusRole>;
+  /** Rects of focus nodes on the map, so their contents (symbols in a file) keep the role. */
+  rects: { rect: Rect; role: FocusRole }[];
+  /**
+   * Where each connection ends on the map. A connection to a function too small to draw still
+   * lights up the file that holds it.
+   */
+  points?: { x: number; y: number; role: FocusRole }[];
+}
+
+const DOC_EXT = /\.(md|mdx|markdown|rst|txt|adoc|asciidoc)$/i;
+
+/** Tests, docs, generated and data files: part of the repository, but not its code. */
+export function isFaded(it: Item): boolean {
+  if (it.kind === KIND_DIR) return false;
+  if (it.flags & (FLAG_TEST | FLAG_GENERATED | FLAG_DATA)) return true;
+  return it.kind === KIND_FILE && DOC_EXT.test(it.label);
+}
+
+function within(it: Item, r: Rect): boolean {
+  const e = 1e-9;
+  return it.x >= r.x - e && it.y >= r.y - e && it.x + it.w <= r.x + r.w + e && it.y + it.h <= r.y + r.h + e;
+}
+
+/** The item's place in the focus, or null when it is outside (and dimmed). */
+export function focusRole(it: Item, f: Focus): FocusRole | null {
+  const r = f.roles.get(it.slot);
+  if (r) return r;
+  if (it.kind === KIND_DIR) return null;
+  for (const c of f.rects) if (within(it, c.rect)) return c.role;
+  if (it.kind === KIND_FILE && f.points) {
+    for (const p of f.points) if (p.x >= it.x && p.y >= it.y && p.x <= it.x + it.w && p.y <= it.y + it.h) return p.role;
+  }
+  return null;
 }
 
 export interface Outline {
@@ -22,8 +71,6 @@ export interface Outline {
 
 /** Must match HEADER in indexer/crates/core/src/layout.rs. */
 export const HEADER = 0.055;
-/** Aggregation labels ("+ N small files") only from this many hidden files. */
-export const MIN_AGGREGATE = 5;
 
 interface Box {
   x: number;
@@ -95,11 +142,28 @@ export function sortForPaint(items: Item[]): Item[] {
 
 export function fillFor(it: Item, style: BaseStyle): RGBA {
   const t = style.theme;
-  if (it.kind === KIND_DIR) return t.dirFill;
-  if (style.muted?.(it)) return t.dirFill;
-  // Generated and data files are drawn quieter: they are part of the repo, not its code.
-  if (it.kind === KIND_FILE) return style.lensColor(it) ?? (it.flags & (FLAG_GENERATED | FLAG_DATA) ? t.generatedFill : t.fileFill);
-  return style.lensColor(it) ?? t.symbolFill;
+  if (it.kind === KIND_DIR) return it.depth <= 1 ? t.dirFill : t.dirFill2;
+  const base = it.kind === KIND_FILE ? t.fileFill : t.symbolFill;
+  if (style.focus) {
+    const role = focusRole(it, style.focus);
+    if (role === null) return t.dimFill;
+    if (role === "uses") return tint(t, t.uses);
+    if (role === "usedBy") return tint(t, t.usedBy);
+    return base;
+  }
+  if (style.muted?.(it)) return t.dimFill;
+  return style.lensColor(it) ?? (isFaded(it) ? t.generatedFill : base);
+}
+
+/**
+ * Edge colour: blocks are separated by gaps, not outlines. Files and symbols take a darker
+ * shade of their own fill, which reads as space between them; the top two folder levels keep a
+ * background-coloured edge so regions stay distinct; deeper folders draw no edge at all.
+ */
+export function edgeFor(it: Item, fill: RGBA, theme: Theme): RGBA {
+  if (theme.kind.startsWith("high-contrast")) return theme.line;
+  if (it.kind === KIND_DIR) return it.depth <= 2 ? theme.background : fill;
+  return mix(fill, theme.background, 0.6);
 }
 
 /**
@@ -115,15 +179,15 @@ export function buildTileBatch(tile: DecodedTile, style: BaseStyle): RectBatch {
   const colors = new Uint8Array(n * 8);
   const stroke = new Float32Array(n);
   const inv = 1 / unit;
-  const line = style.theme.line;
   for (let i = 0; i < n; i++) {
     const it = tile.items[i]!;
     geom[4 * i] = (it.x - originX) * inv;
     geom[4 * i + 1] = (it.y - originY) * inv;
     geom[4 * i + 2] = it.w * inv;
     geom[4 * i + 3] = it.h * inv;
-    colors.set(fillFor(it, style), 8 * i);
-    colors.set(line, 8 * i + 4);
+    const fill = fillFor(it, style);
+    colors.set(fill, 8 * i);
+    colors.set(edgeFor(it, fill, style.theme), 8 * i + 4);
     stroke[i] = 1;
   }
   return { originX, originY, unit, count: n, geom, colors, stroke };
@@ -149,8 +213,10 @@ export interface LabelContext {
   theme: Theme;
   /** Fill under each item's label (lens colours), to pick a readable label colour. */
   fill?: (it: Item) => RGBA;
-  measure: (text: string, size: 11) => number;
+  measure: (text: string, size: 11 | 12) => number;
   max: number;
+  /** While something is selected: only it, its connections and the top folders are named. */
+  focus?: Focus | null;
 }
 
 /** Fits `text` into `width` px, truncating with an ellipsis; null if fewer than 3 chars fit. */
@@ -168,16 +234,15 @@ export function fitText(text: string, width: number, measure: (t: string) => num
 }
 
 /**
- * Labels appear only where they fit at 11px. Dirs label their header band, files and symbols
- * their top-left corner; dirs with aggregated small files get a muted "+ N small files" line.
+ * Labels appear only where the whole name fits: a cut-off name is noise. Folders name their
+ * header band (the top two levels a size larger, in the foreground colour), files and symbols
+ * their top-left corner. Larger items claim space first.
  */
 export function buildLabels(items: Item[], ctx: LabelContext): Label[] {
   const { camera, theme } = ctx;
   const out: Label[] = [];
   const W = camera.width;
   const H = camera.height;
-  const measure = (s: string) => ctx.measure(s, 11);
-  // Largest first, so when we hit the cap the important labels are kept.
   const cands: { it: Item; sx: number; sy: number; sw: number; sh: number }[] = [];
   const v = camera.view;
   const hw = W / 2;
@@ -190,40 +255,45 @@ export function buildLabels(items: Item[], ctx: LabelContext): Label[] {
     const sh = it.h * camera.view.scale;
     if (sw < 28 || sh < 14) continue;
     if (sx > W || sy > H || sx + sw < 0 || sy + sh < 0) continue;
+    if (ctx.focus && !(it.kind === KIND_DIR && it.depth <= 2) && focusRole(it, ctx.focus) === null) continue;
     cands.push({ it, sx, sy, sw, sh });
   }
-  cands.sort((a, b) => b.sw * b.sh - a.sw * a.sh);
+  // Folders before their contents, then larger first, so the cap keeps the important names.
+  cands.sort((a, b) => (a.it.kind === KIND_DIR ? 0 : 1) - (b.it.kind === KIND_DIR ? 0 : 1) || b.sw * b.sh - a.sw * a.sh);
   const placed = new BoxGrid(64);
-  const free = (b: Box) => placed.free(b);
+  // A name repeated across the map ("tests.py" in every test folder) says nothing: once only.
+  const used = new Set<string>();
   for (const c of cands) {
     if (out.length >= ctx.max) break;
     const { it, sx, sy, sw, sh } = c;
     const isDir = it.kind === KIND_DIR;
     const band = isDir ? Math.min(sh * HEADER, sw * 0.15) + Math.min(sw, sh) * 0.008 : sh;
-    if (isDir && band < 12) continue;
+    // Top folders are named even when their header band is thin: over their contents, which
+    // are quiet enough to read through.
+    if (isDir && band < 12 && !(it.depth <= 2 && sh >= 40)) continue;
+    if (!isDir && used.has(it.label)) continue;
+    const size: 11 | 12 = isDir && it.depth <= 2 ? 12 : 11;
     // Keep labels on screen when the rect is larger than the viewport.
-    const x = Math.max(sx, 0) + 4;
-    const y = Math.max(sy, 0) + (isDir ? Math.max(0, (Math.min(band, 20) - 13) / 2) + 1 : 3);
+    const x = Math.max(sx, 0) + (isDir ? 6 : 5);
+    const y = Math.max(sy, 0) + (isDir ? Math.max(0, (Math.min(band, 22) - size) / 2) + 1 : 3);
     const avail = Math.min(sx + sw, W) - x - 4;
-    const text = fitText(it.label, avail, measure);
-    if (!text) continue;
-    const box = { x, y, w: measure(text), h: 13 };
-    if (!free(box)) continue;
+    const w = ctx.measure(it.label, size);
+    if (w > avail) continue;
+    const box = { x, y, w, h: size + 2 };
+    if (!placed.free(box)) continue;
     placed.add(box);
-    // On a lens colour the label takes whichever of the theme's text and background reads better.
-    const color = isDir ? theme.muted : ctx.fill ? textOn(ctx.fill(it), theme) : theme.foreground;
-    out.push({ text, x, y, color, size: 11 });
-    if (isDir && it.hidden >= MIN_AGGREGATE && sh > 60) {
-      const extra = fitText(`+ ${it.hidden.toLocaleString("en-US")} small files`, avail, measure);
-      const ey = Math.min(sy + sh, H) - 17;
-      if (extra) {
-        const eb = { x, y: ey, w: measure(extra), h: 13 };
-        if (free(eb)) {
-          placed.add(eb);
-          out.push({ text: extra, x, y: ey, color: theme.muted, size: 11 });
-        }
-      }
+    if (!isDir) used.add(it.label);
+    let color: RGBA;
+    // While something is selected, folder names step back so the focus reads first.
+    if (isDir) color = it.depth <= 2 && !ctx.focus ? theme.foreground : theme.muted;
+    else {
+      // On a lens colour the label takes whichever of the theme's text and background reads better.
+      const fill = ctx.fill?.(it);
+      color = fill ? textOn(fill, theme) : theme.foreground;
+      // Faded files get the quieter text colour where it still reads.
+      if (fill && isFaded(it) && !ctx.focus && contrast(theme.muted, fill) >= 4.5) color = theme.muted;
     }
+    out.push({ text: it.label, x, y, color, size });
   }
   return out;
 }
@@ -235,4 +305,29 @@ export function hereMarker(it: Item | undefined, camera: Camera, theme: Theme): 
   const x = Math.round(Math.max(sx, 0));
   const y = Math.round(Math.max(sy, 0));
   return [{ points: [x, y + 4, x + 10, y + 4], color: theme.accent, width: 8, style: 0 }];
+}
+
+/** Two short strokes at a polyline's end, pointing along its last segment. */
+export function arrowHead(points: number[], color: Line["color"]): Line[] {
+  const n = points.length;
+  if (n < 4) return [];
+  const x = points[n - 2]!;
+  const y = points[n - 1]!;
+  // Direction from a point a little way back, so tiny final segments do not skew the head.
+  let i = n - 4;
+  while (i > 0 && Math.hypot(x - points[i]!, y - points[i + 1]!) < 8) i -= 2;
+  const dx = x - points[i]!;
+  const dy = y - points[i + 1]!;
+  const len = Math.hypot(dx, dy);
+  if (len < 1e-6) return [];
+  const ux = dx / len;
+  const uy = dy / len;
+  const size = 7;
+  const wing = (s: number): Line => ({
+    points: [x - size * ux - s * size * 0.55 * uy, y - size * uy + s * size * 0.55 * ux, x, y],
+    color,
+    width: 1.5,
+    style: 0,
+  });
+  return [wing(1), wing(-1)];
 }

@@ -10,10 +10,19 @@ export interface Theme {
   muted: RGBA;
   line: RGBA;
   accent: RGBA;
+  /** Top-level folders. */
   dirFill: RGBA;
+  /** Folders below the top level (one shade lighter, so second-level regions read as blocks). */
+  dirFill2: RGBA;
   fileFill: RGBA;
   symbolFill: RGBA;
+  /** Tests, docs, generated and data files: drawn quieter, they are not the code itself. */
   generatedFill: RGBA;
+  /** Everything outside the selection and its connections, while something is selected. */
+  dimFill: RGBA;
+  /** Connections of the selection: what it uses, and what uses it. */
+  uses: RGBA;
+  usedBy: RGBA;
   /** Categorical palette (8) for communities and owners. */
   categorical: RGBA[];
   /** Ramp end for sequential lenses. */
@@ -69,6 +78,14 @@ export function mix(a: RGBA, b: RGBA, t: number): RGBA {
     Math.round(a[2] + (b[2] - a[2]) * t),
     Math.round(a[3] + (b[3] - a[3]) * t),
   ];
+}
+
+/**
+ * Fill for a connection of the selection: the connection colour over the background, not over
+ * the file grey, so the label on it (foreground or background, whichever reads) keeps 4.5:1.
+ */
+export function tint(theme: Theme, c: RGBA): RGBA {
+  return mix(theme.background, c, theme.kind === "light" ? 0.22 : 0.3);
 }
 
 /** Perceptual ramp through OKLab between two colours. */
@@ -129,6 +146,7 @@ export function readTheme(): Theme {
   // theme; widget borders are often nearly invisible on dark themes.
   const line = hc ? cssColor("var(--vscode-contrastBorder)", "#6fc3df") : mix(bg, fg, kind === "light" ? 0.2 : 0.22);
   const cs = getComputedStyle(document.body);
+  const k = kind === "light" ? 1.3 : 1;
   const chart = (name: string, fb: string) => cssColor(`var(--vscode-charts-${name})`, fb);
   return {
     kind,
@@ -137,10 +155,15 @@ export function readTheme(): Theme {
     muted: cssColor("var(--vscode-descriptionForeground)", "#9d9d9d"),
     line,
     accent: cssColor("var(--vscode-focusBorder)", "#007fd4"),
-    dirFill: hc ? bg : mix(bg, fg, 0.025),
-    fileFill: hc ? bg : mix(bg, fg, 0.07),
-    symbolFill: hc ? bg : mix(bg, fg, 0.12),
-    generatedFill: hc ? bg : mix(bg, fg, 0.035),
+    // Light themes need stronger steps for the same visible separation.
+    dirFill: hc ? bg : mix(bg, fg, 0.02 * k),
+    dirFill2: hc ? bg : mix(bg, fg, 0.045 * k),
+    fileFill: hc ? bg : mix(bg, fg, 0.2 * k),
+    symbolFill: hc ? bg : mix(bg, fg, 0.28 * k),
+    generatedFill: hc ? bg : mix(bg, fg, 0.085 * k),
+    dimFill: hc ? bg : mix(bg, fg, 0.055 * k),
+    uses: chart("blue", "#3794ff"),
+    usedBy: chart("orange", "#d18616"),
     categorical: [
       chart("blue", "#3794ff"),
       chart("orange", "#d18616"),

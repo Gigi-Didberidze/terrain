@@ -1,6 +1,6 @@
 // The map view: tile streaming, scene assembly, input and the render loop.
 // Frames are drawn only when something changes; nothing animates on its own.
-import type { EdgesResult, HistorySummary, MapInfo, NodeInfo, ReviewResult } from "../../protocol/generated/protocol.ts";
+import type { EdgesResult, EdgeView, HistorySummary, MapInfo, NodeInfo, ReviewResult } from "../../protocol/generated/protocol.ts";
 import type { HostToView, StateAction, ViewTile } from "../../protocol/webview.ts";
 import { Camera } from "./camera.ts";
 import { frameToSvg } from "./export/svg.ts";
@@ -11,7 +11,7 @@ import { Canvas2DRenderer } from "./render/canvas2d.ts";
 import { GLRenderer } from "./render/gl.ts";
 import { readTheme, type Theme } from "./render/theme.ts";
 import type { Frame, Line, Renderer, TileDraw } from "./render/types.ts";
-import { buildLabels, buildOverlay, buildTileBatch, fillFor, hereMarker, sortForPaint, WidthCache, type BaseStyle, type Outline } from "./scene.ts";
+import { buildLabels, buildOverlay, buildTileBatch, arrowHead, fillFor, hereMarker, sortForPaint, WidthCache, type BaseStyle, type Focus, type Outline } from "./scene.ts";
 import { decodeTile, FLAG_CHANGED, KIND_DIR, KIND_FILE, TileCache, tileKey, type DecodedTile, type Item } from "./tiles.ts";
 import { Help } from "./ui/help.ts";
 import { Announcer } from "./ui/announcer.ts";
@@ -43,7 +43,11 @@ export class App {
   /** Bumped when fills change (theme, lens); tile batches rebuild lazily. */
   private styleVersion = 0;
   private frame = 0;
-  private lens: LensId = 1;
+  private lens: LensId = 0;
+  /** The selection's focus (no lens active): what stays bright, and which connections are drawn. */
+  private focus: Focus | null = null;
+  /** Draw every loaded connection instead of the strongest few. */
+  private allEdges = false;
   /** Shown in the legend for a moment when a lens is not available yet. */
   private lensNotice = "";
   /** Git history overview (null until the indexer has mined it, or outside a repository). */
@@ -64,6 +68,7 @@ export class App {
   private readonly edgeSets = new Map<number, EdgesResult>();
   private readonly edgePending = new Set<number>();
   private widths!: WidthCache;
+  private widths12!: WidthCache;
   /** Tiles that arrived but are not decoded yet (decoded a few per frame). */
   private readonly inbox: { cache: TileCache; tile: ViewTile }[] = [];
 
@@ -108,8 +113,9 @@ export class App {
     this.announcer = new Announcer(root);
     this.camera.bottomInset = 24;
     this.follow = this.host.state.follow !== false;
+    // Saved lenses from before the plain default (state version 2) start plain again.
     const savedLens = Number(this.host.state.lens);
-    if (savedLens >= 1 && savedLens <= 6) this.lens = savedLens as LensId;
+    if (this.host.state.lensV === 2 && savedLens >= 0 && savedLens <= 6) this.lens = savedLens as LensId;
 
     this.initRenderer();
     this.bindInput();
@@ -129,14 +135,16 @@ export class App {
       this.host.post({ type: "log", level: "info", text: `WebGL2 unavailable, using Canvas2D: ${e}` });
       this.renderer = new Canvas2DRenderer(this.canvas);
     }
-    this.renderer.setFont(this.theme.editorFont);
+    this.renderer.setFont(this.theme.uiFont);
     this.widths = new WidthCache((t) => this.renderer.measure(t, 11));
+    this.widths12 = new WidthCache((t) => this.renderer.measure(t, 12));
   }
 
   private onThemeChange(): void {
     this.theme = readTheme();
-    this.renderer.setFont(this.theme.editorFont);
+    this.renderer.setFont(this.theme.uiFont);
     this.widths.clear();
+    this.widths12.clear();
     this.styleVersion++;
     this.invalidate();
   }
@@ -147,7 +155,7 @@ export class App {
     this.camera.resize(r.width, r.height);
     this.graph.camera.resize(r.width, r.height);
     this.renderer.resize(r.width, r.height, window.devicePixelRatio || 1);
-    this.renderer.setFont(this.theme.editorFont);
+    this.renderer.setFont(this.theme.uiFont);
     if (fit && this.info) this.fit(false);
     this.updateZoomLimits();
     this.invalidate();
@@ -309,6 +317,7 @@ export class App {
     this.stale = this.cache;
     this.cache = new TileCache();
     this.edgeSets.clear();
+    this.refreshFocus();
     void this.loadInfo();
     if (this.lens === 4) void this.loadCoupling();
     if (this.mode === "graph") void this.refreshGraph();
@@ -362,8 +371,9 @@ export class App {
     if (set) {
       const out = set.edges.filter((e) => e.outgoing).length;
       const inn = set.edges.length - out;
-      const more = set.total > set.edges.length ? ` (top ${set.edges.length} of ${set.total})` : "";
-      edges = `purple uses ${out} · orange used by ${inn}${more} · dashed = name-matched`;
+      const shown = this.shownEdges(focus!).length;
+      const hidden = set.total - shown;
+      edges = `orange: used by ${inn} · blue: uses ${out}` + (hidden > 0 ? ` · lines show the ${shown} strongest (E shows all)` : "");
     }
     let lensNote = "";
     let swatches: { color: string; label: string }[] = [];
@@ -386,11 +396,11 @@ export class App {
     }
     if (this.mode === "graph" && this.graph.model) {
       const status = [this.lensNotice, this.progress, this.follow ? "" : "follow off"].filter(Boolean).join(" · ");
-      this.legend.set(`${this.graph.model.summary} · purple uses, orange used by · dashed = name-matched, solid = confirmed`, this.info?.files ?? 0, status);
+      this.legend.set(`${this.graph.model.summary} · blue uses, orange used by`, this.info?.files ?? 0, status);
       return;
     }
     const status = [lensNote, this.lensNotice, this.progress, edges, this.follow ? "" : "follow off"].filter(Boolean).join(" · ");
-    this.legend.set(`${LENSES[this.lens].legend} · area = lines`, this.info?.files ?? 0, status, swatches);
+    this.legend.set(LENSES[this.lens].legend, this.info?.files ?? 0, status, swatches);
   }
 
   // ---------------------------------------------------------------- tiles & scene
@@ -515,7 +525,54 @@ export class App {
       theme,
       lensColor: (it) => lensColor(lens, it, theme, coupling),
       muted: coupling ? (it) => couplingMuted(it, coupling) : undefined,
+      focus: this.focus,
     };
+  }
+
+  /**
+   * The selection's focus: with no lens active, selecting dims everything except the node, the
+   * connections drawn for it, and their contents. Lenses keep their colours instead.
+   */
+  private refreshFocus(): void {
+    const prev = this.focus;
+    this.focus = null;
+    const sel = this.selected;
+    if (sel !== null && this.lens === 0) {
+      const roles = new Map<number, "self" | "uses" | "usedBy">();
+      const rects: Focus["rects"] = [];
+      const points: NonNullable<Focus["points"]> = [];
+      for (const e of this.shownEdges(sel)) {
+        const role = e.outgoing ? "uses" : "usedBy";
+        if (!roles.has(e.other)) roles.set(e.other, role);
+        // The route runs from the selection to the other node through the folder tree, whatever
+        // the direction: its last rect is the other node. Its contents take the role, and so does
+        // the file around its centre.
+        const far = e.route[e.route.length - 1];
+        if (far) {
+          rects.push({ rect: far, role });
+          points.push({ x: far.x + far.w / 2, y: far.y + far.h / 2, role });
+        }
+      }
+      roles.set(sel, "self");
+      for (const [slot, role] of roles) {
+        const it = this.findItem(slot);
+        if (it && it.kind !== KIND_DIR) rects.push({ rect: { x: it.x, y: it.y, w: it.w, h: it.h }, role });
+      }
+      this.focus = { roles, rects, points };
+    }
+    if (prev !== this.focus) this.styleVersion++;
+    this.invalidate();
+  }
+
+  /** The connections drawn for a node: the strongest 8 users and 7 dependencies, or all. */
+  private shownEdges(slot: number): EdgeView[] {
+    const set = this.edgeSets.get(slot);
+    if (!set) return [];
+    if (this.allEdges) return set.edges;
+    const by = (a: EdgeView, b: EdgeView) => b.weight - a.weight;
+    const inn = set.edges.filter((e) => !e.outgoing).sort(by).slice(0, 8);
+    const out = set.edges.filter((e) => e.outgoing).sort(by).slice(0, 7);
+    return [...inn, ...out];
   }
 
   /** Finds a visible item by slot (finest tile first). */
@@ -567,6 +624,9 @@ export class App {
     }
     add(this.hover, t.muted, 1);
     for (const p of this.pinned) add(p, t.foreground, 1);
+    // Accent outlines sit on a background-coloured ring, so they read on any fill or lens colour.
+    add(this.here, t.background, 3.5);
+    add(this.selected, t.background, 3.5);
     add(this.here, t.accent, 2);
     add(this.selected, t.accent, 2);
     return out;
@@ -588,6 +648,7 @@ export class App {
         .request("node/edges", { slot, limit: 300 })
         .then((r) => {
           this.edgeSets.set(slot, r);
+          if (slot === this.selected) this.refreshFocus();
           this.updateLegend();
           this.invalidate();
         })
@@ -596,36 +657,37 @@ export class App {
     }
   }
 
-  /** Bundled edge curves in screen space. Purple: this node uses; orange: used by. */
+  /** Bundled edge curves in screen space, with arrowheads. Blue: this node uses; orange: used by. */
   private edgeLines(): Line[] {
     const slots = this.edgeSlots();
     this.ensureEdges(slots);
     const t = this.theme;
-    // Not blue: blue is too close to the accent, which only the selection may use.
-    // Purple/orange stay distinct for the common colour-vision deficiencies.
-    const total = slots.reduce((n, s) => n + (this.edgeSets.get(s)?.edges.length ?? 0), 0);
-    // Many lines: lower opacity, so dense bundles read as volume, not noise.
-    const alpha = Math.round(Math.max(70, Math.min(200, 200 * Math.sqrt(60 / Math.max(1, total)))));
-    const uses = [...t.categorical[3]!.slice(0, 3), alpha] as Line["color"];
-    const usedBy = [...t.categorical[1]!.slice(0, 3), alpha] as Line["color"];
+    const uses = [...t.uses.slice(0, 3), 220] as Line["color"];
+    const usedBy = [...t.usedBy.slice(0, 3), 220] as Line["color"];
     const v = this.camera.view;
     const hw = this.camera.width / 2;
     const hh = this.camera.height / 2;
     const out: Line[] = [];
     for (const slot of slots) {
-      const set = this.edgeSets.get(slot);
-      if (!set) continue;
-      for (const e of set.edges) {
+      for (const e of this.shownEdges(slot)) {
         const world = bundledCurve(e.route);
         if (world.length < 4) continue;
+        // Routes start at the selection; a "used by" line is drawn from the user towards it, so
+        // its arrowhead points at what is used.
         const points = new Array<number>(world.length);
-        for (let i = 0; i < world.length; i += 2) {
-          points[i] = (world[i]! - v.cx) * v.scale + hw;
-          points[i + 1] = (world[i + 1]! - v.cy) * v.scale + hh;
+        const n = world.length;
+        for (let i = 0; i < n; i += 2) {
+          const j = e.outgoing ? i : n - 2 - i;
+          points[i] = (world[j]! - v.cx) * v.scale + hw;
+          points[i + 1] = (world[j + 1]! - v.cy) * v.scale + hh;
         }
-        // Line style states certainty: dashed = name-matched, solid = confirmed, dotted = history.
-        const style = e.confidence === "semantic" ? 0 : e.confidence === "historical" ? 2 : 1;
-        out.push({ points, color: e.outgoing ? uses : usedBy, width: 1, style });
+        // Certainty shows as strength: confirmed by the language server is opaque, name-matched
+        // a little lighter (dashes everywhere were noise), history-only dotted.
+        const base = e.outgoing ? uses : usedBy;
+        const color = (e.confidence === "semantic" ? base : [base[0], base[1], base[2], 150]) as Line["color"];
+        const style = e.confidence === "historical" ? 2 : 0;
+        out.push({ points, color, width: 1.5, style });
+        out.push(...arrowHead(points, color));
       }
     }
     return out;
@@ -662,7 +724,8 @@ export class App {
       ? buildLabels(this.labelCandidates(), {
           camera: this.camera,
           theme: this.theme,
-          measure: (t) => this.widths.width(t),
+          measure: (t, size) => (size === 12 ? this.widths12 : this.widths).width(t),
+          focus: this.focus,
           max: 400,
           fill: (it) => fillFor(it, style),
         })
@@ -712,6 +775,7 @@ export class App {
       if (this.history.length > 200) this.history.shift();
     }
     this.selected = slot;
+    this.refreshFocus();
     if (slot !== null) void this.announceNode(slot);
     if (this.lens === 4) void this.loadCoupling();
     this.updateLegend();
@@ -793,7 +857,7 @@ export class App {
     }, 2500);
   }
 
-  private setLens(id: LensId): void {
+  private setLens(id: LensId, toggle = false): void {
     const def = LENSES[id];
     if (def.pending) {
       this.flashNotice(`${def.name} lens needs ${def.pending}`);
@@ -811,11 +875,16 @@ export class App {
       );
       return;
     }
-    if (id === this.lens) return;
+    if (id === this.lens) {
+      // Pressing the active lens again turns colour off.
+      if (!toggle || id === 0) return;
+      id = 0;
+    }
     this.lens = id;
     this.styleVersion++;
-    this.announcer.say(`${def.name} lens. ${def.legend}.`);
-    this.host.setState({ lens: id });
+    this.refreshFocus();
+    this.announcer.say(this.lens === 0 ? "Lens off" : `${LENSES[this.lens].name} lens. ${LENSES[this.lens].legend}.`);
+    this.host.setState({ lens: this.lens, lensV: 2 });
     if (id === 4) void this.loadCoupling();
     this.updateLegend();
     this.invalidate();
@@ -1173,11 +1242,18 @@ export class App {
       case "6":
         // Lenses colour the map: switching one shows it.
         this.showMap();
-        this.setLens(Number(k) as LensId);
+        this.setLens(Number(k) as LensId, true);
         break;
       case "f":
       case "F":
         this.toggleFollow();
+        break;
+      case "e":
+      case "E":
+        this.allEdges = !this.allEdges;
+        this.refreshFocus();
+        this.updateLegend();
+        this.announcer.say(this.allEdges ? "Showing all connections" : "Showing the strongest connections");
         break;
       case "Enter":
         if (this.selected !== null) this.host.post({ type: "open", slot: this.selected });

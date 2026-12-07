@@ -3,7 +3,7 @@
 // (window.__terrainApp.themeAudit()). WCAG 2 contrast; labels need 4.5:1 (AA, normal text).
 import { LENSES, lensColor, textOn, type LensId } from "../lenses.ts";
 import { FLAG_BLAST, FLAG_CHANGED, KIND_FILE, type Item } from "../tiles.ts";
-import { contrast, type RGBA, type Theme } from "./theme.ts";
+import { contrast, tint, type RGBA, type Theme } from "./theme.ts";
 
 export interface ContrastCheck {
   what: string;
@@ -21,6 +21,11 @@ export function auditTheme(theme: Theme): ContrastCheck[] {
     out.push({ what, ratio: Math.round(ratio * 100) / 100, min, ok: ratio >= min });
   };
   check("directory label on directory fill", theme.muted, theme.dirFill);
+  check("top-level folder label on folder fill", theme.foreground, theme.dirFill);
+  check("folder label on second-level folder fill", theme.foreground, theme.dirFill2);
+  check("nested folder label on folder fill", theme.muted, theme.dirFill2);
+  check("connected file label (uses)", textOn(tint(theme, theme.uses), theme), tint(theme, theme.uses));
+  check("connected file label (used by)", textOn(tint(theme, theme.usedBy), theme), tint(theme, theme.usedBy));
   check("file label on file fill", theme.foreground, theme.fileFill);
   check("file label on generated/data fill", theme.foreground, theme.generatedFill);
   check("symbol label on symbol fill", theme.foreground, theme.symbolFill);
@@ -52,7 +57,8 @@ export function auditTheme(theme: Theme): ContrastCheck[] {
     const fill = lensColor(4, item(KIND_FILE, { slot }), theme, focus);
     if (fill) check(`file label under the Coupling lens (${slot === 1 ? "hidden" : "linked"} partner)`, textOn(fill, theme), fill);
   }
-  // Non-text: the selection outline must stand out from what it outlines (3:1, WCAG 1.4.11).
-  check("selection outline against file fill", theme.accent, theme.fileFill, 3);
+  // Non-text: the selection outline must stand out from what it touches (3:1, WCAG 1.4.11). It
+  // sits on a background-coloured ring (see App.overlay), so that is its neighbour on any fill.
+  check("selection outline against its ring", theme.accent, theme.background, 3);
   return out;
 }

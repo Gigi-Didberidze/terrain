@@ -73,7 +73,9 @@ try {
     const shot = await page.screenshot({ path: join(out, `map-${theme}.png`) });
     const colors = await page.evaluate(() => window.__terrainApp.themeColors());
     const coverage = await pixels(page, shot, colors.background, 10);
-    if (coverage < 0.5) fail(`${theme}: only ${(coverage * 100).toFixed(0)}% of the view is drawn`);
+    // High contrast draws outlines on the background (no fills), so far less of the view differs.
+    const minCoverage = theme === "hc" ? 0.1 : 0.5;
+    if (coverage < minCoverage) fail(`${theme}: only ${(coverage * 100).toFixed(0)}% of the view is drawn`);
     console.log(`  map: ${(coverage * 100).toFixed(0)}% of the view drawn`);
 
     // 3. Selection outlined in the accent colour.
