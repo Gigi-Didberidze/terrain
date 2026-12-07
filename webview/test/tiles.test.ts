@@ -10,7 +10,7 @@ function pack(z: number, x: number, y: number, items: { rx: number; ry: number; 
   const buf = new Uint8Array(HEADER_BYTES + items.length * ITEM_BYTES + slen);
   const dv = new DataView(buf.buffer);
   dv.setUint32(0, MAGIC, true);
-  dv.setUint16(4, 1, true);
+  dv.setUint16(4, 2, true);
   dv.setUint16(6, z, true);
   dv.setUint32(8, x, true);
   dv.setUint32(12, y, true);

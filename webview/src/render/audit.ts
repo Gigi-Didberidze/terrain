@@ -32,7 +32,7 @@ export function auditTheme(theme: Theme): ContrastCheck[] {
   check("legend text", theme.foreground, theme.background);
   // Lens fills: the strongest value each lens can produce, for files and symbols.
   const item = (kind: number, extra: Partial<Item>): Item => ({
-    slot: 1, x: 0, y: 0, w: 1, h: 1, kind, depth: 0, flags: 0, hidden: 0, label: "", community: 0, owner: 0, load: 0, churn: 0, ...extra,
+    slot: 1, x: 0, y: 0, w: 1, h: 1, kind, depth: 0, flags: 0, files: 0, label: "", community: 0, owner: 0, load: 0, churn: 0, ...extra,
   });
   const strongest: Partial<Item>[] = [
     ...Array.from({ length: 8 }, (_, i) => ({ community: i + 1, owner: i + 1 })),

@@ -1,4 +1,4 @@
-// Binary tile decoding (format v1, see indexer/crates/core/src/tiles.rs) and the tile cache.
+// Binary tile decoding (format v2, see indexer/crates/core/src/tiles.rs) and the tile cache.
 
 export const MAGIC = 0x4e525254; // "TRRN" little-endian
 export const HEADER_BYTES = 24;
@@ -23,7 +23,8 @@ export interface Item {
   kind: number;
   depth: number;
   flags: number;
-  hidden: number;
+  /** Directories: files under them at any depth (folder blocks); 0 otherwise. */
+  files: number;
   label: string;
   community: number;
   owner: number;
@@ -51,7 +52,7 @@ export function decodeTile(buf: Uint8Array): DecodedTile {
   const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
   if (dv.getUint32(0, true) !== MAGIC) throw new Error("bad tile magic");
   const version = dv.getUint16(4, true);
-  if (version !== 1) throw new Error(`unsupported tile version ${version}`);
+  if (version !== 2) throw new Error(`unsupported tile version ${version}`);
   const z = dv.getUint16(6, true);
   const tx = dv.getUint32(8, true);
   const ty = dv.getUint32(12, true);
@@ -74,7 +75,7 @@ export function decodeTile(buf: Uint8Array): DecodedTile {
       kind: dv.getUint8(o + 20),
       depth: dv.getUint8(o + 21),
       flags: dv.getUint16(o + 22, true),
-      hidden: dv.getUint32(o + 24, true),
+      files: dv.getUint32(o + 24, true),
       label: decoder.decode(buf.subarray(stringsAt + labelOff, stringsAt + labelOff + labelLen)),
       community: dv.getUint8(o + 34),
       owner: dv.getUint8(o + 35),

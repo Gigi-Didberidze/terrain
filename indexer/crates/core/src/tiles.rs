@@ -2,13 +2,13 @@
 //! intersects it and is big enough to draw at that zoom, packed as a little-endian binary buffer
 //! so the webview never parses JSON for geometry.
 //!
-//! Format v1:
+//! Format v2:
 //!   header (24 B): magic u32 "TRRN", version u16, z u16, x u32, y u32, count u32, strings_len u32
 //!   items  (40 B each):
 //!     f32 x, y, w, h     position relative to the tile origin, in tile units
 //!     u32 slot           node handle
 //!     u8  kind, u8 depth, u16 flags   node flags; bits 14-15 are tile-only (Change lens)
-//!     u32 hidden         files too small to draw at this zoom (aggregated into the parent)
+//!     u32 files          directories: files under them, at any depth (folder blocks); else 0
 //!     u32 label_off, u16 label_len   UTF-8 label in the string table
 //!     u8  community, u8 owner, u16 load, u16 churn   lens values (0 = unknown / none)
 //!   strings (strings_len B)
@@ -18,7 +18,7 @@ use crate::layout::{Layout, Rect};
 use crate::model::*;
 
 pub const MAGIC: u32 = u32::from_le_bytes(*b"TRRN");
-pub const VERSION: u16 = 1;
+pub const VERSION: u16 = 2;
 pub const HEADER_BYTES: usize = 24;
 pub const ITEM_BYTES: usize = 40;
 /// Nominal tile size in pixels: at zoom z the world spans TILE_PX * 2^z pixels.
@@ -54,7 +54,8 @@ pub struct TileItem {
     pub kind: NodeKind,
     pub depth: u8,
     pub flags: u16,
-    pub hidden: u32,
+    /// Directories: files under them at any depth; 0 for files and symbols.
+    pub files: u32,
 }
 
 struct Pending {
@@ -134,7 +135,7 @@ pub fn query(
                 kind: node.kind,
                 depth,
                 flags: node.flags,
-                hidden: 0,
+                files: 0,
             });
             continue;
         }
@@ -147,11 +148,10 @@ pub fn query(
         match node.kind {
             NodeKind::Dir => {
                 let collapsed = layout.is_collapsed(g, slot);
-                let mut hidden = 0u32;
                 for &c in g.children(slot) {
                     let cr = layout.rects[c as usize];
                     if cr.w * px_per_unit < MIN_PX || cr.h * px_per_unit < MIN_PX {
-                        hidden += layout.file_counts[c as usize];
+                        continue;
                     } else if cr.intersects(&bounds) {
                         let d = if collapsed {
                             depth
@@ -180,7 +180,7 @@ pub fn query(
                         kind: node.kind,
                         depth,
                         flags: node.flags,
-                        hidden,
+                        files: layout.file_counts[slot as usize],
                     });
                 }
             }
@@ -191,7 +191,7 @@ pub fn query(
                     kind: node.kind,
                     depth,
                     flags: node.flags,
-                    hidden: 0,
+                    files: 0,
                 });
                 if r.w * px_per_unit >= SYMBOL_PX && r.h * px_per_unit >= SYMBOL_PX {
                     for &(s, sr) in layout.symbols(g, slot) {
@@ -262,7 +262,7 @@ pub fn pack(
         let flags =
             (it.flags & !(FLAG_CHANGED | FLAG_BLAST)) | (l.change & (FLAG_CHANGED | FLAG_BLAST));
         buf.extend_from_slice(&flags.to_le_bytes());
-        buf.extend_from_slice(&it.hidden.to_le_bytes());
+        buf.extend_from_slice(&it.files.to_le_bytes());
         let label = layout.label(g, it.slot);
         let label = &label.as_bytes()[..label.len().min(u16::MAX as usize)];
         buf.extend_from_slice(&(strings.len() as u32).to_le_bytes());
@@ -294,17 +294,17 @@ mod tests {
     }
 
     #[test]
-    fn zooming_in_reveals_more_files_and_counts_hidden_ones() {
+    fn zooming_in_reveals_more_files_and_folders_count_theirs() {
         let g = graph();
         let mut l = Layout::compute(&g);
         let z0 = query(&g, &mut l, 0, 0, 0, 100_000);
         let files0 = z0.iter().filter(|i| i.kind == NodeKind::File).count();
-        let hidden0: u32 = z0.iter().map(|i| i.hidden).sum();
-        assert_eq!(
-            files0 as u32 + hidden0,
-            201,
-            "every file is either drawn or counted as hidden"
-        );
+        // Every folder carries the number of files under it, drawn or not.
+        for it in z0.iter().filter(|i| i.kind == NodeKind::Dir) {
+            assert_eq!(it.files, l.file_counts[it.slot as usize]);
+            assert!(it.files > 0);
+        }
+        assert!(z0.iter().filter(|i| i.kind != NodeKind::Dir).all(|i| i.files == 0));
         let mut files3 = 0;
         for x in 0..8 {
             for y in 0..8 {

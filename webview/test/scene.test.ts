@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { arrowHead, buildLabels, edgeFor, fillFor, fitText, focusRole, isFaded, sortForPaint, type Focus } from "../src/scene.ts";
+import { arrowHead, BLOCK_AREA, blockRole, buildLabels, buildTileBatch, curve, edgeFor, fillFor, fitText, focusRole, folderBlocks, isFaded, sortForPaint, type Focus } from "../src/scene.ts";
 import { Camera } from "../src/camera.ts";
 import type { Theme } from "../src/render/theme.ts";
 import { Quadtree } from "../src/layout/quadtree.ts";
@@ -15,7 +15,7 @@ test("fitText truncates with an ellipsis and refuses tiny fits", () => {
 });
 
 const item = (slot: number, kind: number, depth: number, x = 0, y = 0, w = 1, h = 1): Item => ({
-  slot, kind, depth, x, y, w, h, flags: 0, hidden: 0, label: "", community: 0, owner: 0, load: 0, churn: 0,
+  slot, kind, depth, x, y, w, h, flags: 0, files: 0, label: "", community: 0, owner: 0, load: 0, churn: 0,
 });
 
 test("paint order puts containers before contents", () => {
@@ -127,4 +127,61 @@ test("a connection to something too small to draw lights up the file that holds 
   assert.equal(focusRole(item(51, 1, 3, 0.8, 0.8, 0.1, 0.1), focus), null);
   // Folders never take a role from a point inside them.
   assert.equal(focusRole(item(52, 0, 2, 0, 0, 1, 1), focus), null);
+});
+
+const dir = (slot: number, depth: number, x: number, y: number, w: number, h: number, files: number, label = "d"): Item => ({
+  ...item(slot, 0, depth, x, y, w, h), files, label,
+});
+
+test("folders become blocks where their files would be too small to read", () => {
+  // At scale 1000 px per unit: a 0.1 x 0.1 folder is 10,000 px².
+  const top = dir(1, 1, 0, 0, 1, 1, 400, "src");
+  const dense = dir(2, 2, 0, 0, 0.1, 0.1, 1000, "generated"); // 10 px² per file
+  const sparse = dir(3, 2, 0.5, 0.5, 0.1, 0.1, 10, "core"); // 1,000 px² per file
+  const nested = dir(4, 3, 0.01, 0.01, 0.05, 0.05, 900, "deep");
+  const blocks = folderBlocks([nested, sparse, dense, top], 1000, BLOCK_AREA.auto);
+  // The outermost dense folder only; the top level stays a region; sparse folders stay open.
+  assert.deepEqual(blocks.map((b) => b.slot), [2]);
+  // "Folders" turns readable folders into blocks too; "files" never makes blocks.
+  assert.deepEqual(folderBlocks([top, dense, sparse], 1000, BLOCK_AREA.folders).map((b) => b.slot).sort(), [2, 3]);
+  assert.deepEqual(folderBlocks([top, dense, sparse], 1000, BLOCK_AREA.files), []);
+  // Zooming in opens a block: at 10x the scale the dense folder has 1,000 px² per file.
+  assert.deepEqual(folderBlocks([top, dense], 10_000, BLOCK_AREA.auto), []);
+});
+
+test("blocks inside test and docs folders are faded", () => {
+  const tests = dir(1, 1, 0, 0, 0.4, 1, 100, "tests");
+  const inside = dir(2, 2, 0, 0, 0.1, 0.1, 1000, "migrations");
+  const code = dir(3, 2, 0.5, 0.5, 0.1, 0.1, 1000, "db");
+  const blocks = folderBlocks([tests, inside, code, dir(4, 1, 0.5, 0, 0.5, 1, 10, "django")], 1000, BLOCK_AREA.auto);
+  assert.deepEqual(blocks.map((b) => [b.slot, b.faded]), [[2, true], [3, false]]);
+});
+
+test("a block hides its contents in the tile batch and is filled as one", () => {
+  const block = dir(2, 2, 0, 0, 0.5, 0.5, 100_000, "db"); // 2.5 px² per file at scale 1000
+  const inner = named(item(5, 1, 3, 0.1, 0.1, 0.1, 0.1), "query.py");
+  const outside = named(item(6, 1, 3, 0.6, 0.6, 0.1, 0.1), "views.py");
+  const blocks = folderBlocks([block], 1000, BLOCK_AREA.auto);
+  const batch = buildTileBatch({ z: 0, x: 0, y: 0, items: [block, inner, outside] }, { ...plain, blocks });
+  const size = (i: number) => batch.geom[4 * i + 2]! * batch.geom[4 * i + 3]!;
+  assert.ok(size(0) > 0, "the block is drawn");
+  assert.equal(size(1), 0, "its contents are not");
+  assert.ok(size(2) > 0, "files outside it are");
+  assert.deepEqual([...batch.colors.slice(0, 4)], theme.fileFill);
+});
+
+test("a block takes the role of the selection or of a connection it holds", () => {
+  const b = { slot: 2, rect: { x: 0, y: 0, w: 0.5, h: 0.5 }, label: "db", files: 10, faded: false };
+  const focus: Focus = { roles: new Map(), rects: [{ rect: { x: 0.1, y: 0.1, w: 0.01, h: 0.01 }, role: "self" }], allPoints: [] };
+  assert.equal(blockRole(b, focus), "self");
+  const far: Focus = { roles: new Map(), rects: [], allPoints: [{ x: 0.2, y: 0.2, role: "usedBy" }] };
+  assert.equal(blockRole(b, far), "usedBy");
+  assert.equal(blockRole(b, { roles: new Map(), rects: [], allPoints: [{ x: 0.9, y: 0.9, role: "uses" }] }), null);
+});
+
+test("curves run from start to end", () => {
+  const p = curve([0, 0], [100, 0]);
+  assert.deepEqual(p.slice(0, 2), [0, 0]);
+  assert.deepEqual(p.slice(-2), [100, 0]);
+  assert.ok(p.some((v, i) => i % 2 === 1 && v !== 0), "it bends");
 });

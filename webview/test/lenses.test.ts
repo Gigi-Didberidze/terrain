@@ -32,7 +32,7 @@ const theme: Theme = {
 
 const KIND_FUNCTION = 4;
 const item = (slot: number, kind: number, x: number, y: number, w: number, h: number, extra: Partial<Item> = {}): Item => ({
-  slot, kind, depth: 0, x, y, w, h, flags: 0, hidden: 0, label: "", community: 0, owner: 0, load: 0, churn: 0, ...extra,
+  slot, kind, depth: 0, x, y, w, h, flags: 0, files: 0, label: "", community: 0, owner: 0, load: 0, churn: 0, ...extra,
 });
 
 test("churn lens leaves untouched files neutral and ramps the rest", () => {

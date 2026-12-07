@@ -54,6 +54,13 @@ for (const theme of themes.length ? themes : ["dark", "light", "hc"]) {
     await page.waitForTimeout(1500);
     await page.screenshot({ path: join(out, `map-${theme}-selected.png`) });
     if (theme === "dark") {
+      // Folders everywhere, with the selection's connections grouped by folder; then back to auto.
+      await page.keyboard.press("d");
+      await page.waitForTimeout(1500);
+      await page.screenshot({ path: join(out, `map-${theme}-folders.png`) });
+      await page.keyboard.press("d");
+      await page.keyboard.press("d");
+      await page.waitForTimeout(600);
       await page.keyboard.press("4");
       await page.waitForTimeout(1500);
       await page.screenshot({ path: join(out, `map-${theme}-coupling.png`) });

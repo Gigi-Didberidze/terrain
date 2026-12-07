@@ -14,6 +14,8 @@ export interface BaseStyle {
   muted?: (it: Item) => boolean;
   /** The selection and its shown connections: everything else is dimmed (no lens active). */
   focus?: Focus | null;
+  /** Folders drawn as one block at this zoom; their contents are not drawn. */
+  blocks?: Block[];
 }
 
 export type FocusRole = "self" | "uses" | "usedBy";
@@ -35,6 +37,82 @@ export interface Focus {
    * lights up the file that holds it.
    */
   points?: { x: number; y: number; role: FocusRole }[];
+  /** Far ends of every loaded connection, so a folder block lights up for any it holds. */
+  allPoints?: { x: number; y: number; role: FocusRole }[];
+}
+
+// ------------------------------------------------------------------ folder blocks
+
+/** How much the map shows: folders where files would be unreadable (auto), or one level. */
+export type Detail = "auto" | "folders" | "files";
+
+/**
+ * Screen area per file, in px², below which a folder is drawn as one block. Auto: files under
+ * about 6x6 px are texture, not information. Folders: about 40x40, so a whole repository reads
+ * as named folders. Files: never.
+ */
+export const BLOCK_AREA: Record<Detail, number> = { auto: 36, folders: 1600, files: 0 };
+
+/** Folders of tests, docs or translations: their blocks are faded like the files in them. */
+const FADED_DIR = /^(tests?|__tests__|spec|specs|testdata|testing|fixtures|docs?|documentation|locales?|i18n|l10n|translations)$/i;
+
+export interface Block {
+  slot: number;
+  rect: Rect;
+  label: string;
+  files: number;
+  faded: boolean;
+}
+
+/**
+ * The folders drawn as blocks at this zoom: the outermost folders (below the top level, which
+ * stays a region) whose files would each get less than `minArea` px² on screen.
+ */
+export function folderBlocks(dirs: Item[], scale: number, minArea: number): Block[] {
+  const blocks: Block[] = [];
+  if (minArea <= 0) return blocks;
+  const fadedRects: Rect[] = [];
+  const seen = new Set<number>();
+  const s2 = scale * scale;
+  for (const d of [...dirs].sort((a, b) => a.depth - b.depth)) {
+    if (d.kind !== KIND_DIR || seen.has(d.slot)) continue;
+    seen.add(d.slot);
+    if (blocks.some((b) => within(d, b.rect))) continue;
+    const faded = FADED_DIR.test(d.label) || fadedRects.some((r) => within(d, r));
+    if (faded) fadedRects.push(d);
+    if (d.depth < 2 || d.files === 0) continue;
+    if ((d.w * d.h * s2) / d.files < minArea) {
+      blocks.push({ slot: d.slot, rect: { x: d.x, y: d.y, w: d.w, h: d.h }, label: d.label, files: d.files, faded });
+    }
+  }
+  return blocks;
+}
+
+function intersects(a: Rect, b: Rect): boolean {
+  return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+}
+
+function holds(r: Rect, x: number, y: number): boolean {
+  return x >= r.x && y >= r.y && x <= r.x + r.w && y <= r.y + r.h;
+}
+
+/** A block's role in the selection: it holds the selection, or the far end of a connection. */
+export function blockRole(b: Block, f: Focus): FocusRole | null {
+  const self = f.rects.find((c) => c.role === "self");
+  if (self && within({ ...self.rect } as Item, b.rect)) return "self";
+  for (const p of f.allPoints ?? f.points ?? []) if (holds(b.rect, p.x, p.y)) return p.role;
+  return null;
+}
+
+export function blockFill(b: Block, style: BaseStyle): RGBA {
+  const t = style.theme;
+  if (style.focus) {
+    const role = blockRole(b, style.focus);
+    if (role === "uses") return tint(t, t.uses);
+    if (role === "usedBy") return tint(t, t.usedBy);
+    if (role === null) return t.dimFill;
+  }
+  return b.faded ? t.generatedFill : t.fileFill;
 }
 
 const DOC_EXT = /\.(md|mdx|markdown|rst|txt|adoc|asciidoc)$/i;
@@ -179,15 +257,25 @@ export function buildTileBatch(tile: DecodedTile, style: BaseStyle): RectBatch {
   const colors = new Uint8Array(n * 8);
   const stroke = new Float32Array(n);
   const inv = 1 / unit;
+  // Blocks touching this tile: they replace their contents.
+  const tileRect = { x: originX, y: originY, w: unit, h: unit };
+  const blocks = (style.blocks ?? []).filter((b) => intersects(b.rect, tileRect));
+  const blockOf = new Map(blocks.map((b) => [b.slot, b]));
   for (let i = 0; i < n; i++) {
     const it = tile.items[i]!;
+    const block = blockOf.get(it.slot);
+    if (!block && blocks.length && blocks.some((b) => within(it, b.rect))) {
+      // Inside a block: an empty rect (the batch keeps one slot per item).
+      stroke[i] = 0;
+      continue;
+    }
     geom[4 * i] = (it.x - originX) * inv;
     geom[4 * i + 1] = (it.y - originY) * inv;
     geom[4 * i + 2] = it.w * inv;
     geom[4 * i + 3] = it.h * inv;
-    const fill = fillFor(it, style);
+    const fill = block ? blockFill(block, style) : fillFor(it, style);
     colors.set(fill, 8 * i);
-    colors.set(edgeFor(it, fill, style.theme), 8 * i + 4);
+    colors.set(block && !style.theme.kind.startsWith("high-contrast") ? style.theme.background : edgeFor(it, fill, style.theme), 8 * i + 4);
     stroke[i] = 1;
   }
   return { originX, originY, unit, count: n, geom, colors, stroke };
@@ -215,6 +303,8 @@ export interface LabelContext {
   fill?: (it: Item) => RGBA;
   measure: (text: string, size: 11 | 12) => number;
   max: number;
+  /** Folder blocks: named with their file count; nothing inside them is named. */
+  blocks?: Block[];
   /** While something is selected: only it, its connections and the top folders are named. */
   focus?: Focus | null;
 }
@@ -244,6 +334,9 @@ export function buildLabels(items: Item[], ctx: LabelContext): Label[] {
   const W = camera.width;
   const H = camera.height;
   const cands: { it: Item; sx: number; sy: number; sw: number; sh: number }[] = [];
+  const blocks = ctx.blocks ?? [];
+  const blockSlots = new Map(blocks.map((b) => [b.slot, b]));
+  const blockCands: typeof cands = [];
   const v = camera.view;
   const hw = W / 2;
   const hh = H / 2;
@@ -255,12 +348,46 @@ export function buildLabels(items: Item[], ctx: LabelContext): Label[] {
     const sh = it.h * camera.view.scale;
     if (sw < 28 || sh < 14) continue;
     if (sx > W || sy > H || sx + sw < 0 || sy + sh < 0) continue;
+    if (blockSlots.has(it.slot)) {
+      blockCands.push({ it, sx, sy, sw, sh });
+      continue;
+    }
+    if (blocks.length && blocks.some((b) => within(it, b.rect))) continue;
     if (ctx.focus && !(it.kind === KIND_DIR && it.depth <= 2) && focusRole(it, ctx.focus) === null) continue;
     cands.push({ it, sx, sy, sw, sh });
   }
   // Folders before their contents, then larger first, so the cap keeps the important names.
   cands.sort((a, b) => (a.it.kind === KIND_DIR ? 0 : 1) - (b.it.kind === KIND_DIR ? 0 : 1) || b.sw * b.sh - a.sw * a.sh);
   const placed = new BoxGrid(64);
+  // Blocks first: a name and, where there is room, the number of files inside.
+  blockCands.sort((a, b) => b.sw * b.sh - a.sw * a.sh);
+  for (const { it, sx, sy, sw, sh } of blockCands) {
+    if (out.length >= ctx.max) break;
+    const b = blockSlots.get(it.slot)!;
+    const x = Math.max(sx, 0) + 8;
+    const y = Math.max(sy, 0) + 7;
+    const avail = Math.min(sx + sw, W) - x - 6;
+    const size: 11 | 12 = ctx.measure(it.label, 12) <= avail && sh >= 24 ? 12 : 11;
+    const w = ctx.measure(it.label, size);
+    if (w > avail || sh < 18) continue;
+    const box = { x, y, w, h: size + 2 };
+    if (!placed.free(box)) continue;
+    placed.add(box);
+    const fill = blockFill(b, { theme, lensColor: () => null, focus: ctx.focus });
+    const dim = ctx.focus && blockRole(b, ctx.focus) === null;
+    out.push({ text: it.label, x, y, color: dim ? theme.muted : textOn(fill, theme), size });
+    const count = `${b.files.toLocaleString("en-US")} file${b.files === 1 ? "" : "s"}`;
+    const cw = ctx.measure(count, 11);
+    const cy = y + size + 4;
+    if (sh >= 44 && cw <= avail && cy + 13 <= Math.min(sy + sh, H) - 4) {
+      const cb = { x, y: cy, w: cw, h: 13 };
+      if (placed.free(cb)) {
+        placed.add(cb);
+        const muted = contrast(theme.muted, fill) >= 4.5 ? theme.muted : textOn(fill, theme);
+        out.push({ text: count, x, y: cy, color: muted, size: 11 });
+      }
+    }
+  }
   // A name repeated across the map ("tests.py" in every test folder) says nothing: once only.
   const used = new Set<string>();
   for (const c of cands) {
@@ -330,4 +457,20 @@ export function arrowHead(points: number[], color: Line["color"]): Line[] {
     style: 0,
   });
   return [wing(1), wing(-1)];
+}
+
+/** A gentle arc from `a` to `b` in screen space, bending to the left of the direction of travel. */
+export function curve(a: [number, number], b: [number, number], steps = 24): number[] {
+  const dx = b[0] - a[0];
+  const dy = b[1] - a[1];
+  const bend = 0.15;
+  const cx = (a[0] + b[0]) / 2 + dy * bend;
+  const cy = (a[1] + b[1]) / 2 - dx * bend;
+  const out: number[] = [];
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const u = 1 - t;
+    out.push(u * u * a[0] + 2 * u * t * cx + t * t * b[0], u * u * a[1] + 2 * u * t * cy + t * t * b[1]);
+  }
+  return out;
 }

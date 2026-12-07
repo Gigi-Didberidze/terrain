@@ -10,8 +10,8 @@ import { bundledCurve } from "./layout/bundle.ts";
 import { Canvas2DRenderer } from "./render/canvas2d.ts";
 import { GLRenderer } from "./render/gl.ts";
 import { readTheme, type Theme } from "./render/theme.ts";
-import type { Frame, Line, Renderer, TileDraw } from "./render/types.ts";
-import { buildLabels, buildOverlay, buildTileBatch, arrowHead, fillFor, hereMarker, sortForPaint, WidthCache, type BaseStyle, type Focus, type Outline } from "./scene.ts";
+import type { Frame, Label, Line, Renderer, TileDraw } from "./render/types.ts";
+import { arrowHead, BLOCK_AREA, buildLabels, curve, buildOverlay, buildTileBatch, fillFor, folderBlocks, hereMarker, sortForPaint, WidthCache, type BaseStyle, type Block, type Detail, type Focus, type Outline, type Rect } from "./scene.ts";
 import { decodeTile, FLAG_CHANGED, KIND_DIR, KIND_FILE, TileCache, tileKey, type DecodedTile, type Item } from "./tiles.ts";
 import { Help } from "./ui/help.ts";
 import { Announcer } from "./ui/announcer.ts";
@@ -27,6 +27,15 @@ const MAX_TILE_REQUEST = 6;
 const DECODE_BUDGET_MS = 3;
 /** Frame time after which no new tile batches are built (the rest wait for the next frame). */
 const BUILD_BUDGET_MS = 7;
+
+/** Grouped connection lines drawn at most, largest first (E draws all). */
+const MAX_GROUPS = 12;
+
+const DETAIL_NOTE: Record<Detail, string> = {
+  auto: "Folders where files are too small to read",
+  folders: "Folders everywhere (D for files)",
+  files: "Files everywhere (D for automatic)",
+};
 
 export class App {
   private readonly host = new Host();
@@ -48,6 +57,11 @@ export class App {
   private focus: Focus | null = null;
   /** Draw every loaded connection instead of the strongest few. */
   private allEdges = false;
+  /** How much the map shows (D cycles): folders where files are unreadable, or one level. */
+  private detail: Detail = "auto";
+  /** Folders drawn as one block at the current zoom, and their identity for change detection. */
+  private blocks: Block[] = [];
+  private blockKey = "";
   /** Shown in the legend for a moment when a lens is not available yet. */
   private lensNotice = "";
   /** Git history overview (null until the indexer has mined it, or outside a repository). */
@@ -116,6 +130,8 @@ export class App {
     // Saved lenses from before the plain default (state version 2) start plain again.
     const savedLens = Number(this.host.state.lens);
     if (this.host.state.lensV === 2 && savedLens >= 0 && savedLens <= 6) this.lens = savedLens as LensId;
+    const savedDetail = this.host.state.detail;
+    if (savedDetail === "folders" || savedDetail === "files") this.detail = savedDetail;
 
     this.initRenderer();
     this.bindInput();
@@ -373,7 +389,17 @@ export class App {
       const inn = set.edges.length - out;
       const shown = this.shownEdges(focus!).length;
       const hidden = set.total - shown;
-      edges = `orange: used by ${inn} · blue: uses ${out}` + (hidden > 0 ? ` · lines show the ${shown} strongest (E shows all)` : "");
+      edges = `orange: used by ${inn} · blue: uses ${out}`;
+      const node = this.findItem(focus!);
+      const home = node && this.blockHolding(node);
+      if (home) {
+        const inside = set.edges.filter((e) => {
+          const f = e.route[e.route.length - 1];
+          return f && f.x + f.w / 2 >= home.rect.x && f.y + f.h / 2 >= home.rect.y && f.x + f.w / 2 <= home.rect.x + home.rect.w && f.y + f.h / 2 <= home.rect.y + home.rect.h;
+        }).length;
+        if (inside) edges += ` · ${inside} more inside ${home.label}`;
+      } else if (hidden > 0 && !this.blocks.length) edges += ` · lines show the ${shown} strongest (E shows all)`;
+      if (this.hiddenGroups > 0) edges += ` · ${this.hiddenGroupEdges} more in ${this.hiddenGroups} folders (E)`;
     }
     let lensNote = "";
     let swatches: { color: string; label: string }[] = [];
@@ -399,7 +425,8 @@ export class App {
       this.legend.set(`${this.graph.model.summary} · blue uses, orange used by`, this.info?.files ?? 0, status);
       return;
     }
-    const status = [lensNote, this.lensNotice, this.progress, edges, this.follow ? "" : "follow off"].filter(Boolean).join(" · ");
+    const detail = this.detail === "auto" ? (this.blocks.length ? "folders where files are small (D)" : "") : this.detail === "folders" ? "folders everywhere (D for files)" : "files everywhere (D for automatic)";
+    const status = [lensNote, this.lensNotice, this.progress, detail, edges, this.follow ? "" : "follow off"].filter(Boolean).join(" · ");
     this.legend.set(LENSES[this.lens].legend, this.info?.files ?? 0, status, swatches);
   }
 
@@ -526,7 +553,41 @@ export class App {
       lensColor: (it) => lensColor(lens, it, theme, coupling),
       muted: coupling ? (it) => couplingMuted(it, coupling) : undefined,
       focus: this.focus,
+      blocks: this.blocks,
     };
+  }
+
+  /**
+   * Recomputes the folder blocks for the current zoom from the folders in view. Tiles are rebuilt
+   * only when the set changes, which happens at thresholds, not on every frame of a zoom.
+   */
+  private updateBlocks(): void {
+    const dirs: Item[] = [];
+    for (const d of this.drawn) for (const it of d.tile.items) if (it.kind === KIND_DIR) dirs.push(it);
+    const blocks = folderBlocks(dirs, this.camera.view.scale, BLOCK_AREA[this.detail]);
+    const key = blocks.map((b) => b.slot).sort((a, b) => a - b).join(",");
+    if (key === this.blockKey) return;
+    this.blocks = blocks;
+    this.blockKey = key;
+    this.styleVersion++;
+    if (this.focus) this.refreshFocus();
+    this.updateLegend();
+  }
+
+  /** The block that hides this item, if any. */
+  private blockHolding(it: Item): Block | undefined {
+    return this.blocks.find((b) => b.slot === it.slot || (it.x >= b.rect.x && it.y >= b.rect.y && it.x + it.w <= b.rect.x + b.rect.w + 1e-9 && it.y + it.h <= b.rect.y + b.rect.h + 1e-9));
+  }
+
+  private cycleDetail(): void {
+    const order: Detail[] = ["auto", "folders", "files"];
+    this.detail = order[(order.indexOf(this.detail) + 1) % order.length]!;
+    this.host.setState({ detail: this.detail });
+    this.blockKey = "?";
+    this.updateBlocks();
+    this.updateLegend();
+    this.announcer.say(DETAIL_NOTE[this.detail]);
+    this.invalidate();
   }
 
   /**
@@ -541,6 +602,11 @@ export class App {
       const roles = new Map<number, "self" | "uses" | "usedBy">();
       const rects: Focus["rects"] = [];
       const points: NonNullable<Focus["points"]> = [];
+      const allPoints: NonNullable<Focus["points"]> = [];
+      for (const e of this.edgeSets.get(sel)?.edges ?? []) {
+        const far = e.route[e.route.length - 1];
+        if (far) allPoints.push({ x: far.x + far.w / 2, y: far.y + far.h / 2, role: e.outgoing ? "uses" : "usedBy" });
+      }
       for (const e of this.shownEdges(sel)) {
         const role = e.outgoing ? "uses" : "usedBy";
         if (!roles.has(e.other)) roles.set(e.other, role);
@@ -558,7 +624,8 @@ export class App {
         const it = this.findItem(slot);
         if (it && it.kind !== KIND_DIR) rects.push({ rect: { x: it.x, y: it.y, w: it.w, h: it.h }, role });
       }
-      this.focus = { roles, rects, points };
+      this.focus = { roles, rects, points, allPoints };
+      this.groupKey = "";
     }
     if (prev !== this.focus) this.styleVersion++;
     this.invalidate();
@@ -617,7 +684,10 @@ export class App {
     const out: Outline[] = [];
     const add = (slot: number | null, color: Outline["color"], width: number) => {
       const it = this.findItem(slot);
-      if (it) out.push({ it, color, width });
+      if (!it) return;
+      // A node hidden in a folder block is shown by outlining the block.
+      const b = this.blockHolding(it);
+      out.push({ it: b ? { ...it, ...b.rect } : it, color, width });
     };
     if (this.lens === 6) {
       for (const it of this.visibleItems()) if (it.kind === KIND_FILE && it.flags & FLAG_CHANGED) out.push({ it, color: t.changed, width: 1.5 });
@@ -657,19 +727,52 @@ export class App {
     }
   }
 
-  /** Bundled edge curves in screen space, with arrowheads. Blue: this node uses; orange: used by. */
+  /** Count labels for grouped connections, filled by edgeLines for the same frame. */
+  private edgeLabels: Label[] = [];
+  /** Folder groups not drawn (beyond the largest few) and the connections in them. */
+  private hiddenGroups = 0;
+  private hiddenGroupEdges = 0;
+  private groupKey = "";
+
+  /**
+   * Connection lines in screen space, with arrowheads. Blue: this node uses; orange: used by.
+   * Connections ending inside a folder block merge into one line per block and direction, with
+   * a count; the rest are the strongest few, bundled along the folder tree.
+   */
   private edgeLines(): Line[] {
     const slots = this.edgeSlots();
     this.ensureEdges(slots);
+    this.edgeLabels = [];
     const t = this.theme;
     const uses = [...t.uses.slice(0, 3), 220] as Line["color"];
     const usedBy = [...t.usedBy.slice(0, 3), 220] as Line["color"];
     const v = this.camera.view;
     const hw = this.camera.width / 2;
     const hh = this.camera.height / 2;
+    const toScreen = (x: number, y: number): [number, number] => [(x - v.cx) * v.scale + hw, (y - v.cy) * v.scale + hh];
     const out: Line[] = [];
     for (const slot of slots) {
-      for (const e of this.shownEdges(slot)) {
+      const set = this.edgeSets.get(slot);
+      if (!set) continue;
+      const shown = new Set(this.shownEdges(slot));
+      const node = this.findItem(slot);
+      const home = node ? this.blockHolding(node) : undefined;
+      const groups = new Map<string, { block: Block; outgoing: boolean; n: number; from: Rect }>();
+      for (const e of set.edges) {
+        const far = e.route[e.route.length - 1];
+        const cx = far ? far.x + far.w / 2 : NaN;
+        const cy = far ? far.y + far.h / 2 : NaN;
+        const b = this.blocks.length ? this.blocks.find((k) => cx >= k.rect.x && cy >= k.rect.y && cx <= k.rect.x + k.rect.w && cy <= k.rect.y + k.rect.h) : undefined;
+        // Inside the block that holds the node itself: counted in the legend, not drawn.
+        if (b && b === home) continue;
+        if (b && e.route[0]) {
+          const key = `${b.slot}:${e.outgoing}`;
+          const g = groups.get(key);
+          if (g) g.n++;
+          else groups.set(key, { block: b, outgoing: e.outgoing, n: 1, from: home?.rect ?? e.route[0] });
+          continue;
+        }
+        if (!shown.has(e)) continue;
         const world = bundledCurve(e.route);
         if (world.length < 4) continue;
         // Routes start at the selection; a "used by" line is drawn from the user towards it, so
@@ -678,16 +781,48 @@ export class App {
         const n = world.length;
         for (let i = 0; i < n; i += 2) {
           const j = e.outgoing ? i : n - 2 - i;
-          points[i] = (world[j]! - v.cx) * v.scale + hw;
-          points[i + 1] = (world[j + 1]! - v.cy) * v.scale + hh;
+          [points[i], points[i + 1]] = toScreen(world[j]!, world[j + 1]!);
         }
         // Certainty shows as strength: confirmed by the language server is opaque, name-matched
         // a little lighter (dashes everywhere were noise), history-only dotted.
         const base = e.outgoing ? uses : usedBy;
         const color = (e.confidence === "semantic" ? base : [base[0], base[1], base[2], 150]) as Line["color"];
-        const style = e.confidence === "historical" ? 2 : 0;
-        out.push({ points, color, width: 1.5, style });
+        out.push({ points, color, width: 1.5, style: e.confidence === "historical" ? 2 : 0 });
         out.push(...arrowHead(points, color));
+      }
+      // One line per block and direction, thicker for more connections; only the largest groups,
+      // the rest are counted in the legend.
+      const ranked = [...groups.values()].sort((a, b) => b.n - a.n);
+      const drawn = this.allEdges ? ranked : ranked.slice(0, MAX_GROUPS);
+      this.hiddenGroups = ranked.length - drawn.length;
+      this.hiddenGroupEdges = ranked.slice(drawn.length).reduce((n, g) => n + g.n, 0);
+      // Only folders with a drawn line are tinted, so the colours match the lines and legend.
+      const key = drawn.map((g) => `${g.block.slot}:${g.outgoing}`).join(",") + `|${this.hiddenGroups}`;
+      if (slot === this.selected && key !== this.groupKey && this.focus) {
+        this.groupKey = key;
+        this.focus.allPoints = drawn.map((g) => ({ x: g.block.rect.x + g.block.rect.w / 2, y: g.block.rect.y + g.block.rect.h / 2, role: g.outgoing ? "uses" : "usedBy" }));
+        this.styleVersion++;
+        queueMicrotask(() => (this.updateLegend(), this.invalidate()));
+      }
+      const boxes: { x: number; y: number; w: number; h: number }[] = [];
+      for (const g of drawn) {
+        const a = toScreen(g.from.x + g.from.w / 2, g.from.y + g.from.h / 2);
+        const b = toScreen(g.block.rect.x + g.block.rect.w / 2, g.block.rect.y + g.block.rect.h / 2);
+        const [p0, p1] = g.outgoing ? [a, b] : [b, a];
+        const points = curve(p0, p1);
+        const color = g.outgoing ? uses : usedBy;
+        out.push({ points, color, width: Math.min(5, 1.5 + 0.7 * Math.sqrt(g.n)), style: 0 });
+        out.push(...arrowHead(points, color));
+        const text = `${g.outgoing ? "uses" : "used by"} ${g.n.toLocaleString("en-US")}`;
+        const w = this.widths.width(text);
+        // Below the arrow's end, moved down until it overlaps no other count.
+        let y = b[1] + 8;
+        const x = b[0] - w / 2;
+        const hits = (yy: number) => boxes.some((o) => x < o.x + o.w + 4 && o.x < x + w + 4 && yy < o.y + o.h && o.y < yy + 14);
+        for (let i = 0; i < 4 && hits(y); i++) y += 15;
+        if (hits(y)) continue;
+        boxes.push({ x, y, w, h: 14 });
+        this.edgeLabels.push({ text, x, y, color: t.foreground, size: 11 });
       }
     }
     return out;
@@ -717,6 +852,7 @@ export class App {
     this.frame = 0;
     const animating = this.camera.step(now);
     const moreToDecode = this.drainInbox(t0);
+    this.updateBlocks();
     const tiles = this.assemble(t0);
     const t1 = performance.now();
     const style = this.baseStyle();
@@ -726,12 +862,14 @@ export class App {
           theme: this.theme,
           measure: (t, size) => (size === 12 ? this.widths12 : this.widths).width(t),
           focus: this.focus,
+          blocks: this.blocks,
           max: 400,
           fill: (it) => fillFor(it, style),
         })
       : [];
     const t2 = performance.now();
     const lines = [...this.edgeLines(), ...hereMarker(this.findItem(this.here), this.camera, this.theme)];
+    labels.push(...this.edgeLabels);
     const b = this.camera.bounds();
     const outlines = this.overlay();
     const overlay = outlines.length ? buildOverlay(outlines, b.x, b.y, 256 / this.camera.view.scale) : null;
@@ -1058,7 +1196,9 @@ export class App {
         if (wx >= h.x && wx < h.x + h.w && wy >= h.y && wy < h.y + h.h && (!best || h.w * h.h < best.w * best.h)) best = h;
       }
     }
-    return best;
+    // Inside a folder block, the block is what is under the pointer.
+    const b = best && this.blockHolding(best);
+    return b ? (this.findItem(b.slot) ?? best) : best;
   }
 
   /** Arrow keys: along edges in the diagram, between neighbouring tiles on the map. */
@@ -1247,6 +1387,10 @@ export class App {
       case "f":
       case "F":
         this.toggleFollow();
+        break;
+      case "d":
+      case "D":
+        this.cycleDetail();
         break;
       case "e":
       case "E":

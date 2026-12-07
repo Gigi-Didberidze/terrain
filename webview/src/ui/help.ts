@@ -7,6 +7,7 @@ export const KEYS: [string, string][] = [
   ["+  -  0", "Zoom in / out / fit"],
   ["1 - 6", "Switch lens (press again to turn colour off)"],
   ["E", "Show all connections of the selection, or only the strongest 15"],
+  ["D", "Detail: folders where files are too small to read, folders everywhere, or files everywhere"],
   ["M  N  P", "Map / Neighbourhood of selection / Path from pinned (or previous) to selection"],
   ["F", "Toggle follow mode"],
   ["Backspace", "Back in selection history"],
