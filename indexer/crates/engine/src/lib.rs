@@ -1088,6 +1088,8 @@ pub fn run_analysis(shared: &Shared, events: &dyn Events) {
 /// Re-reads what the current branch changed (git status plus commits since the base) and
 /// installs it. Returns true when the set of changed paths moved; then tiles are refetched.
 pub fn run_review(shared: &Shared, events: &dyn Events) -> bool {
+    let t0 = Instant::now();
+    let trace = std::env::var_os("TERRAIN_TRACE").is_some();
     let git = shared.read().git.clone();
     let changes = {
         let mut git = git.lock();
@@ -1097,7 +1099,12 @@ pub fn run_review(shared: &Shared, events: &dyn Events) -> bool {
         }
         let Some(repo) = &git.repo else { return false };
         match repo.changes() {
-            Ok(c) => c,
+            Ok(c) => {
+                if trace {
+                    eprintln!("review: branch changes read in {:.0} ms", ms(t0));
+                }
+                c
+            }
             Err(err) => {
                 eprintln!("branch changes failed: {err}");
                 return false;
@@ -1264,6 +1271,22 @@ pub fn forget_newest_commits(shared: &Shared, n: usize) {
     git.head = git.commits.first().map(|c| c.id.clone());
 }
 
+/// Threads for work nobody is waiting on (re-analysis after edits): a quarter of the cores, at
+/// least one, so interactive requests always find free workers in the main pool (D52).
+fn background_pool() -> &'static rayon::ThreadPool {
+    static POOL: std::sync::OnceLock<rayon::ThreadPool> = std::sync::OnceLock::new();
+    POOL.get_or_init(|| {
+        let cores = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4);
+        rayon::ThreadPoolBuilder::new()
+            .num_threads((cores / 4).max(1))
+            .thread_name(|i| format!("background-{i}"))
+            .build()
+            .expect("background thread pool")
+    })
+}
+
 /// Re-analyses after edits settle (500 ms without further changes), off the request path.
 pub fn schedule_analysis(shared: &Shared, events: &dyn Events) {
     let gen = {
@@ -1278,8 +1301,12 @@ pub fn schedule_analysis(shared: &Shared, events: &dyn Events) {
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(500));
         if counter.load(std::sync::atomic::Ordering::SeqCst) == gen {
-            run_analysis(&shared, &*events);
-            run_review(&shared, &*events);
+            // On the background pool: requests (search, Neighbourhood, tiles) keep the main
+            // workers, instead of queueing behind a whole-graph re-analysis (D52).
+            background_pool().install(|| {
+                run_analysis(&shared, &*events);
+                run_review(&shared, &*events);
+            });
         }
     });
 }

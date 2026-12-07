@@ -294,11 +294,23 @@ pub fn history(args: &[String]) {
 /// length. RAYON_NUM_THREADS limits the cores, to match a smaller machine.
 pub fn search(args: &[String]) {
     let Some(root) = args.first() else {
-        eprintln!("usage: terrain-indexer search <root>");
+        eprintln!("usage: terrain-indexer search <root> [--busy]");
         std::process::exit(2);
     };
     let shared = Engine::new(&PathBuf::from(root), None, Options::default()).shared();
     run_index(&shared, &NoEvents);
+    // --busy: keep re-analysis after edits running while typing, as after a save.
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    if args.iter().any(|a| a == "--busy") {
+        let (s, stop) = (shared.clone(), stop.clone());
+        std::thread::spawn(move || {
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                terrain_engine::schedule_analysis(&s, &NoEvents);
+                std::thread::sleep(std::time::Duration::from_millis(600));
+            }
+        });
+        std::thread::sleep(std::time::Duration::from_millis(700));
+    }
     let e = shared.read();
     let mut names: Vec<String> = e
         .graph
@@ -330,6 +342,7 @@ pub fn search(args: &[String]) {
             }
         }
     }
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
     let pct = |v: &mut Vec<f64>, p: f64| {
         v.sort_by(|a, b| a.total_cmp(b));
         v[(((p / 100.0) * v.len() as f64) as usize).min(v.len() - 1)]

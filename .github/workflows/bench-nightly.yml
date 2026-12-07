@@ -24,6 +24,16 @@ jobs:
         run: node bench/clone.mjs linux vscode django
       - name: Run benchmarks (hard gate from M2)
         run: node bench/run.mjs --hard --repos fixtures,django,vscode,linux
+      # Diagnostics, never failing the run: search latency on linux by query length, alone and
+      # while re-analysis after edits runs (D52), to tell a slow machine from contention.
+      - name: Search latency detail (linux, idle)
+        if: always()
+        continue-on-error: true
+        run: ./indexer/target/release/terrain-indexer search bench/corpus/linux
+      - name: Search latency detail (linux, during re-analysis)
+        if: always()
+        continue-on-error: true
+        run: ./indexer/target/release/terrain-indexer search bench/corpus/linux --busy
       - uses: actions/upload-artifact@v4
         if: always()
         with:
