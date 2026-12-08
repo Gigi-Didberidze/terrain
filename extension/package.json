@@ -2,7 +2,7 @@
   "name": "terrain",
   "displayName": "Terrain Code Map",
   "description": "A fast, deterministic map of your codebase: where you are, what holds it up, and what really belongs together.",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "preview": true,
   "publisher": "gigi-didberidze",
   "license": "MIT",
@@ -232,7 +232,7 @@
           {
             "id": "map",
             "title": "Open the map",
-            "description": "Every folder and file of the workspace, sized by lines of code. Position only changes when files are added, moved or deleted, so you learn where things are.\nScroll to zoom into files and their functions, click to select, double-click to open.\n[Open Map](command:terrain.openMap)",
+            "description": "Every folder and file of the workspace, sized by lines of code. Position only changes when files are added, moved or deleted, so you learn where things are.\nClick a file to see what it uses (blue) and what uses it (orange). Scroll to zoom into files and their functions, double-click to open.\n[Open Map](command:terrain.openMap)",
             "media": {
               "image": {
                 "dark": "media/walkthrough/map-dark.png",
@@ -240,7 +240,7 @@
                 "hc": "media/walkthrough/map-dark.png",
                 "hcLight": "media/walkthrough/map-light.png"
               },
-              "altText": "The Terrain map: nested rectangles for folders and files, coloured by module."
+              "altText": "The Terrain map with a file selected: what uses it in orange, what it uses in blue, the rest dimmed."
             },
             "completionEvents": [
               "onCommand:terrain.openMap"
@@ -249,7 +249,7 @@
           {
             "id": "lenses",
             "title": "Colour it by what matters",
-            "description": "Number keys switch lenses, one measure at a time: 1 modules, 2 load-bearing (what most code rests on), 3 churn, 4 co-change, 5 ownership, 6 what this branch changed.\n[Show Load-bearing](command:terrain.setLens?%5B2%5D)\n[Show This Branch's Changes](command:terrain.setLens?%5B6%5D)",
+            "description": "The map starts plain. The Colour menu on the toolbar (or keys 1-6) colours it by one measure at a time: modules, load-bearing (what most code rests on), churn, co-change, ownership, what this branch changed.\n[Show Load-bearing](command:terrain.setLens?%5B2%5D)\n[Show This Branch's Changes](command:terrain.setLens?%5B6%5D)",
             "media": {
               "image": {
                 "dark": "media/walkthrough/load-dark.png",
@@ -257,7 +257,7 @@
                 "hc": "media/walkthrough/load-dark.png",
                 "hcLight": "media/walkthrough/load-light.png"
               },
-              "altText": "The map under the Load-bearing lens: the files most code depends on are drawn strongest."
+              "altText": "The map coloured by Load-bearing: the files most code depends on are drawn strongest."
             },
             "completionEvents": [
               "onCommand:terrain.setLens"
@@ -266,7 +266,7 @@
           {
             "id": "neighbourhood",
             "title": "See what holds a function up",
-            "description": "Put the cursor in a function or class and open its Neighbourhood: what uses it on the left, what it uses on the right, two steps each. The CodeLens above functions opens it too.\n[Show Neighbourhood](command:terrain.showNeighbourhood)",
+            "description": "Put the cursor in a function or class and open its Neighbourhood: what uses it on the left, what it uses on the right, two steps each, as cards. The CodeLens above functions opens it too.\n[Show Neighbourhood](command:terrain.showNeighbourhood)",
             "media": {
               "image": {
                 "dark": "media/walkthrough/neighbourhood-dark.png",
@@ -274,7 +274,7 @@
                 "hc": "media/walkthrough/neighbourhood-dark.png",
                 "hcLight": "media/walkthrough/neighbourhood-light.png"
               },
-              "altText": "The Neighbourhood view: callers in columns on the left, callees on the right."
+              "altText": "The Neighbourhood view: cards for what uses it on the left and what it uses on the right."
             },
             "completionEvents": [
               "onCommand:terrain.showNeighbourhood"

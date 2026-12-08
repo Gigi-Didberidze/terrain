@@ -2,15 +2,17 @@
 
 A map of your codebase inside VS Code: where everything is, what holds it up, what changes together, and what your branch touches. Offline, deterministic, fast on large repositories.
 
-![The Terrain map of django, coloured by module](docs/images/map-light.png)
+![The Terrain map of django with query.py selected: what uses it in orange, what it uses in blue](docs/images/map-light.png)
 
 ## What it shows
 
-**The map.** Every folder and file of the workspace as nested rectangles, sized by lines of code. Positions only change when files are added, moved or deleted, so you learn where things are. Zoom in and files open up into their classes and functions. Click to select, double-click to open. The map follows the editor: what you are looking at is marked on it.
+**The map.** Every folder and file of the workspace as nested rectangles, sized by lines of code, in quiet greys; tests, docs and generated files are faded. Positions only change when files are added, moved or deleted, so you learn where things are. Zoomed out, folders whose files would be too small to read are drawn as one block with their file count; zoom in and they open into files, then into classes and functions. Click a file and the rest dims: what it uses turns blue, what uses it orange, and lines show the strongest connections, grouped by folder when zoomed out. The card in the corner says in words what is selected and what the colours mean. Double-click to open. The map follows the editor: what you are looking at is marked on it.
 
-**Lenses.** Number keys colour the map by one measure at a time. The legend always says what colour means.
+Every control is on the toolbar: search, Map, Neighbourhood and Path, the colour scheme, the level of detail (Auto, Folders, Files) and following the editor. Keys do the same for those who like them.
 
-| Key | Lens | Colour means |
+**Colour.** The map starts plain. The Colour menu (or keys 1-6; press the same key again to turn it off) colours it by one measure at a time, and the card says what the colour means.
+
+| Key | Colour | Colour means |
 | --- | --- | --- |
 | 1 | Structure | Modules found from dependencies and co-change (8 largest coloured) |
 | 2 | Load-bearing | How much of the code rests on it (PageRank over dependencies) |
@@ -19,9 +21,9 @@ A map of your codebase inside VS Code: where everything is, what holds it up, wh
 | 5 | Ownership | Top author by commits |
 | 6 | Change | What this branch changed (strong) and what depends on it (light) |
 
-**Neighbourhood** (N, Ctrl+Alt+N in the editor, or click a CodeLens). The selected function or file in the middle, what uses it on the left, what it uses on the right, two steps each. Reads left to right: "A uses B uses C".
+**Neighbourhood** (N, Ctrl+Alt+N in the editor, or click a CodeLens). The selected function or file in the middle, what uses it on the left, what it uses on the right, two steps each, as cards with the name and where it lives. Each side shows the strongest few and says how many there are in all. Reads left to right: "A uses B uses C".
 
-![The Neighbourhood of Emitter in vscode](docs/images/neighbourhood-dark.png)
+![The Neighbourhood of query.py in django](docs/images/neighbourhood-dark.png)
 
 **Path** (P, or Terrain: Find Path Between…). The shortest dependency chains between two things, up to three. Answers "why does this module end up importing that one?"
 
@@ -33,7 +35,7 @@ A map of your codebase inside VS Code: where everything is, what holds it up, wh
 
 ## How sure it is
 
-Terrain reads code with tree-sitter and resolves names itself, so most edges are well-founded guesses. It says so: dashed lines are name-matched, solid lines are confirmed. For the symbol you are looking at, Terrain asks VS Code's own language server (the call hierarchy of whatever language extension you have installed) and turns confirmed calls solid and drops the guesses it contradicts. Dotted lines come from git history.
+Terrain reads code with tree-sitter and resolves names itself, so most edges are well-founded guesses. It says so: name-matched lines are drawn lighter, confirmed lines at full strength. For the symbol you are looking at, Terrain asks VS Code's own language server (the call hierarchy of whatever language extension you have installed), strengthens the calls it confirms and drops the guesses it contradicts. Dotted lines come from git history.
 
 ## Getting started
 
@@ -47,7 +49,9 @@ Open a folder and run **Terrain: Open Map** (Ctrl+Alt+M, Cmd+Alt+M on macOS). Th
 | Enter | Open the selection in the editor |
 | Arrow keys | Move to the neighbouring tile (map) or along edges (Neighbourhood) |
 | `+` `-` `0` | Zoom in, out, fit |
-| `1`-`6` | Lens |
+| `1`-`6` | Colour the map; the same key again turns it off |
+| `D` | Detail: automatic, folders everywhere, files everywhere |
+| `E` | All connections of the selection, or only the strongest |
 | `M` `N` `P` | Map, Neighbourhood of the selection, Path from the pinned (or previous) node to the selection |
 | `F` | Follow the editor on or off |
 | Backspace | Back in selection history |
