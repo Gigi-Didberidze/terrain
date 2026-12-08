@@ -20,13 +20,13 @@ export interface LensDef {
 }
 
 export const LENSES: Record<LensId, LensDef> = {
-  0: { id: 0, name: "Plain", legend: "Size is lines of code. Tests, docs and generated files are faded. Keys 1-6 add colour" },
-  1: { id: 1, name: "Structure", legend: "Structure: colour is a module found from dependencies and co-change (8 largest), grey is other. Size is lines" },
-  2: { id: 2, name: "Load-bearing", legend: "Load-bearing: stronger means more depends on it. Size is lines" },
-  3: { id: 3, name: "Churn", legend: "Churn: stronger means more commits in the last 90 days. Size is lines", history: true },
-  4: { id: 4, name: "Coupling", legend: "Coupling: files that change with the selection; red means no code link (hidden dependency)", history: true },
-  5: { id: 5, name: "Ownership", legend: "Ownership: top author by commits. Size is lines", history: true },
-  6: { id: 6, name: "Change", legend: "Change: changed on this branch (strong), depends on a change (light). Size is lines", review: true },
+  0: { id: 0, name: "Plain", legend: "Size is lines of code. Tests, docs and generated files are faded" },
+  1: { id: 1, name: "Structure", legend: "Colour is a module, found from imports and from files that change together. Grey is everything else" },
+  2: { id: 2, name: "Load-bearing", legend: "Stronger colour means more code depends on it" },
+  3: { id: 3, name: "Churn", legend: "Stronger colour means more commits in the last 90 days", history: true },
+  4: { id: 4, name: "Coupling", legend: "Files that change together with the selection. Red means no code link between them: a hidden dependency", history: true },
+  5: { id: 5, name: "Ownership", legend: "Colour is the author with the most commits", history: true },
+  6: { id: 6, name: "Change", legend: "Strong: changed on this branch. Light: depends on a change", review: true },
 };
 
 /** A co-change partner of the selected file (Coupling lens). */

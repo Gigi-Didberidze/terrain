@@ -125,36 +125,235 @@ canvas.map:focus-visible {
   outline-offset: 2px;
 }
 
+/* The legend card, bottom left. Floats over the map like a VS Code widget. */
 .legend {
   position: absolute;
-  left: 0;
-  bottom: 0;
-  max-width: 100%;
+  left: 12px;
+  bottom: 12px;
+  z-index: 5;
+  width: max-content;
+  min-width: 220px;
+  max-width: min(340px, calc(100% - 24px));
   box-sizing: border-box;
-  height: 22px;
-  line-height: 22px;
-  padding: 0 8px;
-  font-size: 11px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--c-widget-fg);
+  background: var(--c-widget);
+  border: 1px solid var(--c-line);
+  border-radius: 4px;
+  box-shadow: 0 2px 8px var(--vscode-widget-shadow, transparent);
+  font-variant-numeric: tabular-nums;
+}
+.legend[hidden] {
+  display: none;
+}
+.legend-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+.legend-title {
+  font-size: 13px;
+  font-weight: 600;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  background: var(--c-bg);
-  border-top: 1px solid var(--c-line);
-  border-right: 1px solid var(--c-line);
-  font-variant-numeric: tabular-nums;
 }
-
-.legend .key {
-  margin-left: 10px;
+.legend-title.code {
+  font-family: var(--f-code);
 }
-
+.legend-context {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  direction: rtl;
+  text-align: left;
+  min-width: 0;
+}
+.legend-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.legend-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
 .legend .swatch {
-  display: inline-block;
-  width: 8px;
-  height: 8px;
-  margin-right: 4px;
+  flex: none;
+  width: 10px;
+  height: 10px;
   border-radius: 2px;
-  vertical-align: 0;
+}
+.legend-footer {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 6px;
+  border-top: 1px solid var(--c-line);
+}
+.legend-status {
+  font-size: 11px;
+}
+button.link-button {
+  font: inherit;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--vscode-textLink-foreground);
+  cursor: pointer;
+  white-space: nowrap;
+}
+button.link-button:hover {
+  color: var(--vscode-textLink-activeForeground, var(--vscode-textLink-foreground));
+  text-decoration: underline;
+}
+button.link-button:focus-visible {
+  outline: 1px solid var(--c-accent);
+  outline-offset: 2px;
+}
+
+/* The toolbar: one slim row at the top, every control named. */
+.toolbar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 6;
+  height: 36px;
+  box-sizing: border-box;
+  padding: 0 8px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+  background: var(--c-bg);
+  border-bottom: 1px solid var(--c-line);
+  white-space: nowrap;
+  overflow: hidden;
+}
+.toolbar button,
+.toolbar select {
+  font: inherit;
+  font-size: 12px;
+  height: 24px;
+  box-sizing: border-box;
+  color: var(--c-fg);
+  cursor: pointer;
+}
+.toolbar button:focus-visible,
+.toolbar select:focus-visible {
+  outline: 1px solid var(--c-accent);
+  outline-offset: -1px;
+}
+.toolbar-search {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  padding: 0 6px 0 8px;
+  min-width: 150px;
+  justify-content: space-between;
+  color: var(--vscode-input-placeholderForeground, var(--c-muted)) !important;
+  background: var(--vscode-input-background);
+  border: 1px solid var(--vscode-input-border, var(--c-line));
+  border-radius: 2px;
+}
+.toolbar kbd {
+  font: 11px var(--f-ui);
+  padding: 0 4px;
+  border: 1px solid var(--c-line);
+  border-radius: 2px;
+  color: var(--c-muted);
+}
+.toolbar-group {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 1px;
+  border: 1px solid var(--c-line);
+  border-radius: 3px;
+}
+.toolbar-group[hidden] {
+  display: none;
+}
+.toolbar button.seg {
+  height: 22px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 2px;
+  background: transparent;
+  color: var(--c-muted);
+}
+.toolbar button.seg:hover {
+  color: var(--c-fg);
+  background: var(--vscode-toolbar-hoverBackground, transparent);
+}
+.toolbar button.seg[aria-pressed="true"] {
+  color: var(--vscode-inputOption-activeForeground, var(--c-fg));
+  background: var(--vscode-inputOption-activeBackground, var(--c-select));
+  outline: 1px solid var(--vscode-inputOption-activeBorder, var(--vscode-contrastActiveBorder, transparent));
+  outline-offset: -1px;
+}
+body.vscode-high-contrast .toolbar button.seg[aria-pressed="true"],
+body.vscode-high-contrast-light .toolbar button.seg[aria-pressed="true"] {
+  outline: 1px solid var(--vscode-contrastActiveBorder, var(--c-accent));
+}
+.toolbar-field {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--c-muted);
+}
+.toolbar select {
+  padding: 0 4px;
+  color: var(--vscode-dropdown-foreground, var(--c-fg));
+  background: var(--vscode-dropdown-background, var(--c-bg));
+  border: 1px solid var(--vscode-dropdown-border, var(--c-line));
+  border-radius: 2px;
+}
+.toolbar select:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.toolbar-spacer {
+  flex: 1;
+}
+.toolbar button.toolbar-toggle,
+.toolbar button.toolbar-icon {
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 2px;
+  background: transparent;
+  color: var(--c-muted);
+}
+.toolbar button.toolbar-toggle:hover,
+.toolbar button.toolbar-icon:hover {
+  color: var(--c-fg);
+  background: var(--vscode-toolbar-hoverBackground, transparent);
+}
+.toolbar button.toolbar-toggle[aria-pressed="true"] {
+  color: var(--c-fg);
+  border-color: var(--vscode-inputOption-activeBorder, var(--c-line));
+  background: var(--vscode-inputOption-activeBackground, transparent);
+}
+/* Narrow panels: names give way to the essentials. */
+@media (max-width: 760px) {
+  .toolbar-field > span,
+  .toolbar button.toolbar-toggle {
+    display: none;
+  }
+}
+@media (max-width: 560px) {
+  .toolbar .toolbar-group:not([aria-label="View"]) {
+    display: none;
+  }
 }
 
 button.link {
@@ -208,7 +407,7 @@ button.link:focus-visible {
 .search {
   position: absolute;
   z-index: 20;
-  top: 8px;
+  top: 40px;
   left: 50%;
   transform: translateX(-50%);
   width: min(560px, calc(100% - 16px));

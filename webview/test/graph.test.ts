@@ -23,8 +23,8 @@ test("neighbourhood edges left of the centre read as 'used by', right of it as '
   const m = neighbourhoodModel(r);
   assert.deepEqual(m.edges.map((e) => e.usedBy), [true, true, false, false]);
   assert.deepEqual(m.edges.map((e) => e.style), [1, 0, 1, 2]);
-  assert.equal(m.captions.get(1), "used by · 1 of 40");
-  assert.equal(m.captions.get(3), "uses · 1");
+  assert.equal(m.captions.get(1), "Used by (1 of 40)");
+  assert.equal(m.captions.get(3), "Uses (1)");
 });
 
 test("path model puts both ends in fixed columns and merges shared nodes", () => {
@@ -38,5 +38,5 @@ test("path model puts both ends in fixed columns and merges shared nodes", () =>
   assert.equal(col.get(1), 0);
   assert.equal(col.get(9), 3, "the target shares the last column");
   assert.equal(m.edges.length, 5);
-  assert.match(m.summary, /2 shortest chains: a uses z in 2 steps/);
+  assert.match(m.summary, /a uses z in 2 steps, shown by the 2 shortest chains/);
 });

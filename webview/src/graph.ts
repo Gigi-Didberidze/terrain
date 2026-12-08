@@ -18,6 +18,21 @@ export interface GraphNode {
   load: number;
   /** Second label line in the hover card, e.g. "used by 12 · uses 3". */
   detail: string;
+  /** Second line on the card: kind and where it lives. */
+  sub: string;
+  /** Tests: drawn quieter, like on the map. */
+  faded: boolean;
+}
+
+const TEST_PATH = /(^|\/)(tests?|__tests__|spec|testing)\/|(^|\/)test_[^/]*$|_test\.[a-z]+$|\.(test|spec)\.[a-z]+$/i;
+
+/** "class · db/models/query.py", keeping the end of long paths. */
+function subLine(n: NodeRef): string {
+  const parts = n.path.split("/");
+  const short = parts.length > 3 ? parts.slice(-3).join("/") : n.path;
+  if (n.kind === "file") return parts.length > 1 ? `file in ${parts.slice(-3, -1).join("/")}` : "file";
+  if (n.kind === "dir") return "folder";
+  return `${n.kind} · ${short}`;
 }
 
 export interface GraphEdge {
@@ -42,33 +57,60 @@ export interface GraphModel {
   summary: string;
 }
 
-const MIN_W = 64;
-const MAX_W = 220;
-/** Label size in the diagram; boxes are sized for it at zoom 1. */
-const LABEL = 11;
-const PAD = 8;
+const MIN_W = 150;
+const MAX_W = 260;
+/** Label sizes on a card: the name, then the kind and path. */
+const LABEL = 12;
+const PAD = 10;
 
 const styleOf = (c: string): 0 | 1 | 2 => (c === "semantic" ? 0 : c === "historical" ? 2 : 1);
 const count = (shown: number, total: number) => (total > shown ? `${shown} of ${total.toLocaleString("en-US")}` : `${total.toLocaleString("en-US")}`);
 
-export function neighbourhoodModel(r: NeighbourhoodResult): GraphModel {
+/** Cards per column: the nearest columns hold the strongest few, the outer ones fewer. */
+const PER_COLUMN: Record<number, number> = { 0: 5, 1: 8, 3: 8, 4: 5 };
+
+/**
+ * Keeps the strongest few of each column (the indexer sends them strongest first), and in the
+ * outer columns only nodes linked to a kept node, so the diagram fits a panel and reads at a
+ * glance. Columns state how many there are in all.
+ */
+function trim(r: NeighbourhoodResult): NeighbourhoodResult {
+  const keep = new Set<number>([r.centre]);
+  const taken = new Map<number, number>();
+  const linked = (slot: number) => r.edges.some((e) => (e.from === slot && keep.has(e.to)) || (e.to === slot && keep.has(e.from)));
+  for (const col of [1, 3, 0, 4]) {
+    for (const n of r.nodes) {
+      if (n.column !== col) continue;
+      if ((taken.get(col) ?? 0) >= (PER_COLUMN[col] ?? 8)) break;
+      if ((col === 0 || col === 4) && !linked(n.node.slot)) continue;
+      keep.add(n.node.slot);
+      taken.set(col, (taken.get(col) ?? 0) + 1);
+    }
+  }
+  return { ...r, nodes: r.nodes.filter((n) => keep.has(n.node.slot)), edges: r.edges.filter((e) => keep.has(e.from) && keep.has(e.to)) };
+}
+
+export function neighbourhoodModel(full: NeighbourhoodResult): GraphModel {
+  const r = trim(full);
   const nodes = r.nodes.map((n) => ({
     slot: n.node.slot,
     ref: n.node,
     column: n.column,
     load: n.load,
     detail: `used by ${n.inCount.toLocaleString("en-US")} · uses ${n.outCount.toLocaleString("en-US")}`,
+    sub: subLine(n.node),
+    faded: TEST_PATH.test(n.node.path),
   }));
   const col = new Map(nodes.map((n) => [n.slot, n.column]));
   const edges = r.edges.map((e) => ({ from: e.from, to: e.to, style: styleOf(e.confidence), usedBy: (col.get(e.to) ?? 2) <= 2 }));
   const per = (c: number) => nodes.filter((n) => n.column === c).length;
   const centre = nodes.find((n) => n.slot === r.centre);
   const captions = new Map<number, string>([
-    [0, per(0) ? "… and what uses those" : ""],
-    [1, per(1) || r.dependents ? `used by · ${count(per(1), r.dependents)}` : "used by nothing"],
+    [0, per(0) ? "Used by those" : ""],
+    [1, per(1) || r.dependents ? `Used by (${count(per(1), r.dependents)})` : "Used by nothing"],
     [2, ""],
-    [3, per(3) || r.dependencies ? `uses · ${count(per(3), r.dependencies)}` : "uses nothing"],
-    [4, per(4) ? "… and what those use" : ""],
+    [3, per(3) || r.dependencies ? `Uses (${count(per(3), r.dependencies)})` : "Uses nothing"],
+    [4, per(4) ? "Then uses" : ""],
   ]);
   return {
     kind: "neighbourhood",
@@ -77,7 +119,7 @@ export function neighbourhoodModel(r: NeighbourhoodResult): GraphModel {
     nodes,
     edges,
     captions,
-    summary: `Neighbourhood of ${centre?.ref.name ?? "?"}: left uses right · ${r.dependents.toLocaleString("en-US")} use it · it uses ${r.dependencies.toLocaleString("en-US")}`,
+    summary: `${r.dependents.toLocaleString("en-US")} use it, it uses ${r.dependencies.toLocaleString("en-US")}. Things on the left use things on their right.`,
   };
 }
 
@@ -91,7 +133,7 @@ export function pathModel(r: PathResult): GraphModel {
       // The two ends share a column across paths; the rest keep their step along the path.
       const column = i === p.nodes.length - 1 ? last : i;
       const prev = seen.get(n.slot);
-      if (!prev) seen.set(n.slot, { slot: n.slot, ref: n, column, load: 0, detail: "" });
+      if (!prev) seen.set(n.slot, { slot: n.slot, ref: n, column, load: 0, detail: "", sub: subLine(n), faded: TEST_PATH.test(n.path) });
       else prev.column = Math.max(prev.column, column);
       if (i > 0) {
         const from = p.nodes[i - 1]!.slot;
@@ -106,10 +148,10 @@ export function pathModel(r: PathResult): GraphModel {
   const [a, b] = r.reversed ? [r.to, r.from] : [r.from, r.to];
   const summary = !r.paths.length
     ? `No dependency chain between ${r.from.name} and ${r.to.name}, in either direction`
-    : `${r.paths.length} shortest chain${r.paths.length > 1 ? "s" : ""}: ${a.name} uses ${b.name} in ${r.paths[0]!.nodes.length - 1} step${r.paths[0]!.nodes.length > 2 ? "s" : ""}${r.reversed ? " (the other way round from what was asked)" : ""}`;
+    : `${a.name} uses ${b.name} in ${r.paths[0]!.nodes.length - 1} step${r.paths[0]!.nodes.length > 2 ? "s" : ""}, shown by ${r.paths.length === 1 ? "the shortest chain" : `the ${r.paths.length} shortest chains`}${r.reversed ? " (the other way round from what was asked)" : ""}.`;
   return {
     kind: "path",
-    title: `${a.name} → ${b.name}`,
+    title: `${a.name} to ${b.name}`,
     focus: a.slot,
     nodes: [...seen.values()],
     edges,
@@ -123,6 +165,7 @@ export class GraphView {
   model: GraphModel | null = null;
   private layout: Layered | null = null;
   private labelsFor = new Map<number, string>();
+  private subsFor = new Map<number, string>();
   private measure: (t: string) => number = (t) => t.length * 7;
 
   constructor() {
@@ -135,14 +178,16 @@ export class GraphView {
     this.model = model;
     this.measure = measure;
     this.labelsFor.clear();
+    this.subsFor.clear();
     const nodes = model.nodes.map((n, i) => {
-      const w = Math.min(MAX_W, Math.max(MIN_W, measure(n.ref.name) + 2 * PAD));
+      const w = Math.min(MAX_W, Math.max(MIN_W, measure(n.ref.name) * 1.1 + 2 * PAD, measure(n.sub) + 2 * PAD));
       return { id: n.slot, column: n.column, width: w, rank: i };
     });
     this.layout = layered(nodes, model.edges);
     for (const n of model.nodes) {
       const p = this.layout.nodes.get(n.slot)!;
-      this.labelsFor.set(n.slot, fitText(n.ref.name, p.w - 2 * PAD, measure) ?? "");
+      this.labelsFor.set(n.slot, fitText(n.ref.name, (p.w - 2 * PAD) / 1.1, measure) ?? "");
+      this.subsFor.set(n.slot, fitText(n.sub, p.w - 2 * PAD, measure) ?? "");
     }
   }
 
@@ -154,7 +199,7 @@ export class GraphView {
     if (!this.layout || !this.model) return;
     const b = this.layout.bounds;
     // Leave room for captions above and the legend below.
-    const r = { x: b.x - 24, y: b.y - 40, w: b.w + 48, h: b.h + 72 };
+    const r = { x: b.x - 24, y: b.y - 44, w: b.w + 48, h: b.h + 64 };
     const v = this.camera.fitView(r, 0.02);
     v.scale = Math.min(1.25, v.scale);
     if (v.scale < 1) {
@@ -221,42 +266,55 @@ export class GraphView {
     const geom = new Float32Array(nodes.length * 4);
     const colors = new Uint8Array(nodes.length * 8);
     const stroke = new Float32Array(nodes.length);
+    const card = mix(theme.background, theme.foreground, theme.kind === "light" ? 0.04 : 0.06);
+    const quiet = mix(theme.background, theme.foreground, theme.kind === "light" ? 0.02 : 0.03);
+    const hc = theme.kind.startsWith("high-contrast");
     nodes.forEach((p, i) => {
       geom.set([p.x, p.y, p.w, p.h], 4 * i);
       const n = this.node(p.id)!;
       const isFocus = p.id === m.focus;
-      const fill = isFocus ? mix(theme.symbolFill, theme.foreground, 0.08) : n.ref.kind === "file" ? theme.fileFill : theme.symbolFill;
-      const line: RGBA = p.id === selected ? theme.accent : highlight.has(p.id) ? theme.foreground : p.id === hover ? mix(theme.line, theme.foreground, 0.5) : theme.line;
+      const fill = hc ? theme.background : isFocus ? mix(card, theme.foreground, 0.04) : n.faded ? quiet : card;
+      const line: RGBA =
+        p.id === selected ? theme.accent : highlight.has(p.id) ? theme.foreground : p.id === hover ? mix(theme.line, theme.foreground, 0.5) : hc ? theme.line : mix(fill, theme.foreground, 0.12);
       colors.set(fill, 8 * i);
       colors.set(line, 8 * i + 4);
-      stroke[i] = p.id === selected ? 2 : 1;
+      stroke[i] = p.id === selected || isFocus ? 2 : 1;
     });
     const overlay: RectBatch = { originX: 0, originY: 0, unit: 1, count: nodes.length, geom, colors, stroke };
 
     const labels: Label[] = [];
     const scale = cam.view.scale;
-    // Labels keep their size; below zoom 1 they are re-fitted to the smaller boxes, and
-    // dropped once boxes are too short to hold a line of text.
-    if (BOX_H * scale >= 12) {
+    // Two lines while cards are tall enough; the name alone below that; nothing when tiny.
+    const two = BOX_H * scale >= 40;
+    if (BOX_H * scale >= 16) {
       for (const p of nodes) {
+        const n = this.node(p.id)!;
         let text = this.labelsFor.get(p.id);
-        if (!text) continue;
-        if (scale < 1) text = fitText(this.node(p.id)!.ref.name, p.w * scale - 2 * PAD * scale, this.measure) ?? "";
+        let sub = this.subsFor.get(p.id);
+        if (scale < 1) {
+          text = fitText(n.ref.name, (p.w * scale - 2 * PAD * scale) / 1.1, this.measure) ?? "";
+          sub = fitText(n.sub, p.w * scale - 2 * PAD * scale, this.measure) ?? "";
+        }
         if (!text) continue;
         const [sx, sy] = cam.toScreen(p.x + PAD, p.y);
-        labels.push({ text, x: sx, y: sy + (BOX_H * scale - LABEL) / 2, color: theme.foreground, size: LABEL });
+        const h = BOX_H * scale;
+        const nameColor = n.faded && !hc ? mix(theme.foreground, theme.muted, 0.6) : theme.foreground;
+        if (two && sub) {
+          labels.push({ text, x: sx, y: sy + h / 2 - 15, color: nameColor, size: LABEL });
+          labels.push({ text: sub, x: sx, y: sy + h / 2 + 2, color: theme.muted, size: 11 });
+        } else labels.push({ text, x: sx, y: sy + (h - LABEL) / 2, color: nameColor, size: LABEL });
       }
     }
     for (const [c, text] of m.captions) {
       const col = l.columnX.get(c);
       if (!text || !col) continue;
-      const [sx, sy] = cam.toScreen(col.x, l.bounds.y - 26);
-      labels.push({ text, x: sx, y: sy, color: theme.muted, size: 11 });
+      const [sx, sy] = cam.toScreen(col.x, l.bounds.y - 30);
+      labels.push({ text, x: sx, y: sy, color: theme.muted, size: 12 });
     }
 
     const lines: Line[] = [];
-    const uses = [...theme.categorical[3]!.slice(0, 3), 200] as RGBA;
-    const usedBy = [...theme.categorical[1]!.slice(0, 3), 200] as RGBA;
+    const uses = [...theme.uses.slice(0, 3), 210] as RGBA;
+    const usedBy = [...theme.usedBy.slice(0, 3), 210] as RGBA;
     for (const e of m.edges) {
       const a = l.nodes.get(e.from);
       const b = l.nodes.get(e.to);
@@ -265,9 +323,9 @@ export class GraphView {
       const color = e.usedBy ? usedBy : uses;
       lines.push({
         points: curve(cam, a.x + a.w, a.y + a.h / 2, b.x, b.y + b.h / 2),
-        color: focused ? color : ([color[0], color[1], color[2], 110] as RGBA),
+        color: focused ? color : ([color[0], color[1], color[2], 120] as RGBA),
         width: focused ? 1.5 : 1,
-        style: e.style,
+        style: e.style === 1 ? 0 : e.style,
       });
     }
     return { view: cam.view, background: theme.background, tiles: [], overlay, labels, lines };

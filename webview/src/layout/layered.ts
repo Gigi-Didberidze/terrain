@@ -35,9 +35,9 @@ export interface Layered {
   bounds: { x: number; y: number; w: number; h: number };
 }
 
-export const BOX_H = 22;
-export const ROW_GAP = 8;
-export const COLUMN_GAP = 96;
+export const BOX_H = 46;
+export const ROW_GAP = 10;
+export const COLUMN_GAP = 88;
 
 export function layered(nodes: LayerNode[], edges: LayerEdge[], sweeps = 4): Layered {
   const cols = [...new Set(nodes.map((n) => n.column))].sort((a, b) => a - b);

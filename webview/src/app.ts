@@ -19,6 +19,7 @@ import { auditTheme, type ContrastCheck } from "./render/audit.ts";
 import { couplingMuted, LENSES, lensColor, shortAuthor, type CouplingFocus, type LensId } from "./lenses.ts";
 import { HoverCard } from "./ui/hover.ts";
 import { Legend } from "./ui/legend.ts";
+import { Toolbar, TOOLBAR_H } from "./ui/toolbar.ts";
 import { SearchBox } from "./ui/search.ts";
 
 /** Tiles per request: small groups arrive (and get drawn) progressively. */
@@ -117,6 +118,15 @@ export class App {
     this.stateEl.className = "state";
     this.stateEl.setAttribute("role", "status");
     root.append(this.stateEl);
+    this.toolbar = new Toolbar(root, {
+      search: () => this.search.show(),
+      view: (v) => (v === "map" ? this.showMap() : v === "neighbourhood" ? void this.openNeighbourhood(this.selected ?? this.here) : this.pathFromContext()),
+      lens: (id) => (this.showMap(), this.setLens(id)),
+      detail: (d) => this.setDetail(d),
+      follow: () => this.toggleFollow(),
+      fit: () => this.fit(true),
+      help: () => this.help.toggle(),
+    });
     this.legend = new Legend(root);
     this.legend.onCountClick = () => this.search.show();
     this.hoverCard = new HoverCard(root);
@@ -125,7 +135,9 @@ export class App {
     this.search.onClose = () => this.canvas.focus();
     this.help = new Help(root);
     this.announcer = new Announcer(root);
-    this.camera.bottomInset = 24;
+    this.camera.bottomInset = 8;
+    this.camera.topInset = TOOLBAR_H;
+    this.graph.camera.topInset = TOOLBAR_H;
     this.follow = this.host.state.follow !== false;
     // Saved lenses from before the plain default (state version 2) start plain again.
     const savedLens = Number(this.host.state.lens);
@@ -381,53 +393,104 @@ export class App {
   }
 
   private updateLegend(): void {
-    const focus = this.selected ?? this.hover;
-    const set = focus !== null ? this.edgeSets.get(focus) : undefined;
-    let edges = "";
-    if (set) {
-      const out = set.edges.filter((e) => e.outgoing).length;
-      const inn = set.edges.length - out;
-      const shown = this.shownEdges(focus!).length;
-      const hidden = set.total - shown;
-      edges = `orange: used by ${inn} · blue: uses ${out}`;
-      const node = this.findItem(focus!);
-      const home = node && this.blockHolding(node);
-      if (home) {
-        const inside = set.edges.filter((e) => {
-          const f = e.route[e.route.length - 1];
-          return f && f.x + f.w / 2 >= home.rect.x && f.y + f.h / 2 >= home.rect.y && f.x + f.w / 2 <= home.rect.x + home.rect.w && f.y + f.h / 2 <= home.rect.y + home.rect.h;
-        }).length;
-        if (inside) edges += ` · ${inside} more inside ${home.label}`;
-      } else if (hidden > 0 && !this.blocks.length) edges += ` · lines show the ${shown} strongest (E shows all)`;
-      if (this.hiddenGroups > 0) edges += ` · ${this.hiddenGroupEdges} more in ${this.hiddenGroups} folders (E)`;
+    this.toolbar.set({ view: this.mode === "graph" ? (this.graph.model?.kind ?? "neighbourhood") : "map", lens: this.lens, detail: this.detail, follow: this.follow });
+    const t = this.theme;
+    const files = `${(this.info?.files ?? 0).toLocaleString("en-US")} files`;
+    const status = [files, this.lensNotice, this.progress, this.follow ? "" : "not following the editor"].filter(Boolean).join(" · ");
+    const usesKey = css(t.uses);
+    const usedByKey = css(t.usedBy);
+    if (this.mode === "graph" && this.graph.model) {
+      const m = this.graph.model;
+      this.legend.show({
+        title: m.title,
+        code: true,
+        notes: [m.summary],
+        rows: m.kind === "neighbourhood" ? [{ color: usedByKey, text: "Used by: what calls or imports it" }, { color: usesKey, text: "Uses: what it calls or imports" }] : [],
+        footer: "Press M for the map",
+        status,
+      });
+      return;
     }
-    let lensNote = "";
-    let swatches: { color: string; label: string }[] = [];
+    const focus = this.selected;
+    const set = focus !== null ? this.edgeSets.get(focus) : undefined;
+    const sel = focus !== null && this.selectedInfo?.slot === focus ? this.selectedInfo : null;
+    if (focus !== null && sel && this.lens === 0) {
+      const out = set ? set.edges.filter((e) => e.outgoing).length : 0;
+      const inn = set ? set.edges.length - out : 0;
+      const notes: string[] = [];
+      if (sel.kind !== "dir") notes.push(`${sel.loc.toLocaleString("en-US")} lines${sel.test ? " · test" : ""}${sel.generated ? " · generated" : ""}`);
+      else notes.push(`${sel.files.toLocaleString("en-US")} files`);
+      let footer: string | undefined;
+      let action: { label: string; run: () => void } | undefined;
+      if (set) {
+        const shown = this.shownEdges(focus).length;
+        const node = this.findItem(focus);
+        const home = node && this.blockHolding(node);
+        const parts: string[] = [];
+        if (home) {
+          const inside = set.edges.filter((e) => {
+            const f = e.route[e.route.length - 1];
+            return f && f.x + f.w / 2 >= home.rect.x && f.y + f.h / 2 >= home.rect.y && f.x + f.w / 2 <= home.rect.x + home.rect.w && f.y + f.h / 2 <= home.rect.y + home.rect.h;
+          }).length;
+          if (inside) parts.push(`${inside} more inside ${home.label}.`);
+        }
+        const more = !this.allEdges && (this.hiddenGroups > 0 || set.total > shown);
+        if (more) parts.push(this.blocks.length ? "Lines show the strongest, grouped by folder." : `Lines show the ${shown} strongest.`);
+        footer = parts.join(" ") || undefined;
+        if (this.allEdges) action = { label: "Show the strongest", run: () => this.toggleAllEdges() };
+        else if (more) action = { label: `Show all ${set.total.toLocaleString("en-US")}`, run: () => this.toggleAllEdges() };
+      }
+      const folder = sel.path.includes("/") ? sel.path.slice(0, sel.path.lastIndexOf("/")) : "";
+      this.legend.show({
+        title: sel.name,
+        code: sel.kind !== "dir",
+        context: sel.kind === "file" || sel.kind === "dir" ? folder : `${sel.kind} in ${sel.path}`,
+        notes,
+        rows: set
+          ? [
+              { color: usedByKey, text: `Used by ${inn.toLocaleString("en-US")}${set.total > set.edges.length ? "+" : ""}` },
+              { color: usesKey, text: `Uses ${out.toLocaleString("en-US")}` },
+            ]
+          : [],
+        footer: set ? footer : "Loading connections",
+        action,
+        status,
+      });
+      return;
+    }
+    const lens = LENSES[this.lens];
+    const notes = [lens.legend + "."];
+    let rows: { color: string; text: string }[] = [];
     if (this.lens === 4) {
-      if (this.selected === null) lensNote = "select a file to see what changes with it";
+      if (this.selected === null) notes.push("Select a file to see what changes with it.");
       else if (this.coupling) {
         const ps = [...this.coupling.partners.values()];
         const hidden = ps.filter((p) => p.hidden).length;
-        lensNote = ps.length ? `${ps.length} partners, ${hidden} hidden` : "no file changes with it often (5+ shared commits)";
+        notes.push(ps.length ? `${ps.length} partners, ${hidden} with no code link.` : "No file changes with it often (5 or more shared commits).");
       }
+      rows = [{ color: css(t.coupling), text: "Changes with it, linked in code" }, { color: css(t.hiddenCoupling), text: "Changes with it, no code link" }];
     } else if (this.lens === 5 && this.historySummary) {
-      const c = this.theme.categorical;
-      swatches = this.historySummary.topAuthors.map((a, i) => ({ color: css(c[i % c.length]!), label: shortAuthor(a) }));
-    }
-    if (this.lens === 6 && this.review) {
+      const c = t.categorical;
+      rows = this.historySummary.topAuthors.slice(0, 8).map((a, i) => ({ color: css(c[i % c.length]!), text: shortAuthor(a) }));
+    } else if (this.lens === 6 && this.review) {
       const r = this.review;
-      lensNote = r.pathsTotal
-        ? `${r.changedTotal.toLocaleString("en-US")} changed${r.baseName ? ` vs ${r.baseName}` : ""} · ${r.blastTotal.toLocaleString("en-US")} depend on them`
-        : `nothing changed${r.baseName ? ` vs ${r.baseName}` : ""}`;
+      notes.push(
+        r.pathsTotal
+          ? `${r.changedTotal.toLocaleString("en-US")} changed${r.baseName ? ` since ${r.baseName}` : ""}, ${r.blastTotal.toLocaleString("en-US")} depend on them.`
+          : `Nothing changed${r.baseName ? ` since ${r.baseName}` : ""}.`,
+      );
     }
-    if (this.mode === "graph" && this.graph.model) {
-      const status = [this.lensNotice, this.progress, this.follow ? "" : "follow off"].filter(Boolean).join(" · ");
-      this.legend.set(`${this.graph.model.summary} · blue uses, orange used by`, this.info?.files ?? 0, status);
-      return;
-    }
-    const detail = this.detail === "auto" ? (this.blocks.length ? "folders where files are small (D)" : "") : this.detail === "folders" ? "folders everywhere (D for files)" : "files everywhere (D for automatic)";
-    const status = [lensNote, this.lensNotice, this.progress, detail, edges, this.follow ? "" : "follow off"].filter(Boolean).join(" · ");
-    this.legend.set(LENSES[this.lens].legend, this.info?.files ?? 0, status, swatches);
+    if (this.blocks.length && this.detail !== "files") notes.push(this.detail === "folders" ? "Each block is a folder. Choose Files to see them all." : "Blocks are folders whose files are too small to read here. Zoom in to open them.");
+    if (this.lens === 0 && this.selected === null) notes.push("Click a file to see what it uses and what uses it.");
+    this.legend.show({ title: this.lens === 0 ? "Map" : lens.name, notes, rows, status });
+  }
+
+  private toggleAllEdges(): void {
+    this.allEdges = !this.allEdges;
+    this.refreshFocus();
+    this.updateLegend();
+    this.announcer.say(this.allEdges ? "Showing all connections" : "Showing the strongest connections");
+    this.invalidate();
   }
 
   // ---------------------------------------------------------------- tiles & scene
@@ -581,7 +644,12 @@ export class App {
 
   private cycleDetail(): void {
     const order: Detail[] = ["auto", "folders", "files"];
-    this.detail = order[(order.indexOf(this.detail) + 1) % order.length]!;
+    this.setDetail(order[(order.indexOf(this.detail) + 1) % order.length]!);
+  }
+
+  private setDetail(d: Detail): void {
+    this.showMap();
+    this.detail = d;
     this.host.setState({ detail: this.detail });
     this.blockKey = "?";
     this.updateBlocks();
@@ -731,8 +799,10 @@ export class App {
   private edgeLabels: Label[] = [];
   /** Folder groups not drawn (beyond the largest few) and the connections in them. */
   private hiddenGroups = 0;
-  private hiddenGroupEdges = 0;
   private groupKey = "";
+  /** The selection's details for the legend card, once loaded. */
+  private selectedInfo: NodeInfo | null = null;
+  private readonly toolbar: Toolbar;
 
   /**
    * Connection lines in screen space, with arrowheads. Blue: this node uses; orange: used by.
@@ -795,7 +865,6 @@ export class App {
       const ranked = [...groups.values()].sort((a, b) => b.n - a.n);
       const drawn = this.allEdges ? ranked : ranked.slice(0, MAX_GROUPS);
       this.hiddenGroups = ranked.length - drawn.length;
-      this.hiddenGroupEdges = ranked.slice(drawn.length).reduce((n, g) => n + g.n, 0);
       // Only folders with a drawn line are tinted, so the colours match the lines and legend.
       const key = drawn.map((g) => `${g.block.slot}:${g.outgoing}`).join(",") + `|${this.hiddenGroups}`;
       if (slot === this.selected && key !== this.groupKey && this.focus) {
@@ -913,6 +982,13 @@ export class App {
       if (this.history.length > 200) this.history.shift();
     }
     this.selected = slot;
+    this.selectedInfo = null;
+    if (slot !== null)
+      void this.host.request("node/info", { slot }).then((n) => {
+        if (this.selected !== slot) return;
+        this.selectedInfo = n;
+        this.updateLegend();
+      });
     this.refreshFocus();
     if (slot !== null) void this.announceNode(slot);
     if (this.lens === 4) void this.loadCoupling();
@@ -1127,8 +1203,10 @@ export class App {
       this.mode = "graph";
       if (newCentre) this.announcer.say(`${this.graph.model!.summary}. Left and right arrows follow the edges.`);
       if (this.selected !== slot) this.select(slot);
-      if (newCentre) this.graph.fit(false);
       this.updateLegend();
+      // Keep the diagram clear of the legend card when there is height to spare.
+      this.graph.camera.bottomInset = this.legend.el.offsetHeight + 24;
+      if (newCentre) this.graph.fit(false);
       this.invalidate();
     } catch {
       this.flashNotice("That node is no longer on the map");
@@ -1394,10 +1472,7 @@ export class App {
         break;
       case "e":
       case "E":
-        this.allEdges = !this.allEdges;
-        this.refreshFocus();
-        this.updateLegend();
-        this.announcer.say(this.allEdges ? "Showing all connections" : "Showing the strongest connections");
+        this.toggleAllEdges();
         break;
       case "Enter":
         if (this.selected !== null) this.host.post({ type: "open", slot: this.selected });

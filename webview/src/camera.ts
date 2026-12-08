@@ -67,15 +67,17 @@ export class Camera {
 
   /** Pixels at the bottom covered by the legend; fitting keeps content above it. */
   bottomInset = 0;
+  /** Pixels at the top covered by the toolbar; fitting keeps content below it. */
+  topInset = 0;
 
   /** View that fits a world rect with a margin (fraction of the viewport). */
   fitView(r: { x: number; y: number; w: number; h: number }, margin = 0.06): View {
-    const usableH = Math.max(1, this.height - this.bottomInset);
+    const usableH = Math.max(1, this.height - this.bottomInset - this.topInset);
     const sx = (this.width * (1 - 2 * margin)) / Math.max(r.w, 1e-12);
     const sy = (usableH * (1 - 2 * margin)) / Math.max(r.h, 1e-12);
     const scale = Math.min(sx, sy);
     // Shift the centre down so the fitted rect sits in the area above the inset.
-    return this.clamp({ cx: r.x + r.w / 2, cy: r.y + r.h / 2 + this.bottomInset / 2 / scale, scale });
+    return this.clamp({ cx: r.x + r.w / 2, cy: r.y + r.h / 2 + (this.bottomInset - this.topInset) / 2 / scale, scale });
   }
 
   animateTo(target: View, now = performance.now()): void {

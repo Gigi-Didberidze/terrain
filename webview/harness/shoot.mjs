@@ -67,6 +67,12 @@ for (const theme of themes.length ? themes : ["dark", "light", "hc"]) {
       await page.keyboard.press("4");
       await page.waitForTimeout(600);
     }
+    // The Neighbourhood of the selection, as cards; then back to the map.
+    await page.keyboard.press("n");
+    await page.waitForTimeout(2500);
+    await page.screenshot({ path: join(out, `map-${theme}-neighbourhood.png`) });
+    await page.keyboard.press("m");
+    await page.waitForTimeout(800);
   }
   if (theme === "dark") {
     // Zoom into the upper-left quadrant to check semantic zoom and labels.
