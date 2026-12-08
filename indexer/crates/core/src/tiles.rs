@@ -304,7 +304,10 @@ mod tests {
             assert_eq!(it.files, l.file_counts[it.slot as usize]);
             assert!(it.files > 0);
         }
-        assert!(z0.iter().filter(|i| i.kind != NodeKind::Dir).all(|i| i.files == 0));
+        assert!(z0
+            .iter()
+            .filter(|i| i.kind != NodeKind::Dir)
+            .all(|i| i.files == 0));
         let mut files3 = 0;
         for x in 0..8 {
             for y in 0..8 {
